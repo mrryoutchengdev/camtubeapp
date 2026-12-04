@@ -9,7 +9,7 @@ const DEFAULT_RELEASE_REPO = 'mrryoutchengdev/camtubeapp';
 
 function getBuildSourceVersion(): string {
   const raw = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__.trim() : '';
-  return raw ? raw.replace(/^v/i, '') : '1.0.2';
+  return raw ? raw.replace(/^v/i, '') : '0.0.1';
 }
 
 function normalizeVersion(value: unknown, fallback: string): string {

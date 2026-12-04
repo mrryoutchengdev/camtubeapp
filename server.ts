@@ -458,7 +458,7 @@ export function createApiApp(): express.Express {
   // Live source-code version endpoint (reads package.json & android/app/build.gradle directly)
   app.get('/api/app-version', (_req, res) => {
     setNoCacheHeaders(res);
-    let pkgVersion = '1.0.2';
+    let pkgVersion = '0.0.1';
     try {
       const pkgRaw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8');
       const parsed = JSON.parse(pkgRaw) as { version?: unknown };

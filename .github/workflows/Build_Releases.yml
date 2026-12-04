@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'លេខ Version (ឧទាហរណ៍: 1.0.2 ឬទុកទំនេរដើម្បីប្រើលេខពី package.json)'
+        description: 'លេខ Version (ឧទាហរណ៍: 0.0.1 ឬទុកទំនេរដើម្បីប្រើលេខពី package.json)'
         required: false
         default: ''
 
@@ -39,7 +39,7 @@ jobs:
             echo "ver=${INPUT_VER#v}" >> "$GITHUB_OUTPUT"
           else
             PKG_VER="$(node -p "require('./package.json').version")"
-            echo "ver=${PKG_VER:-1.0.2}" >> "$GITHUB_OUTPUT"
+            echo "ver=${PKG_VER:-0.0.1}" >> "$GITHUB_OUTPUT"
           fi
 
   build-android:

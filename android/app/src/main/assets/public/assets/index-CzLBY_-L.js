@@ -53185,7 +53185,7 @@ function usePWAInstall() {
 var REPO_SLUG_REGEX = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
 var DEFAULT_RELEASE_REPO = "mrryoutchengdev/camtubeapp";
 function getBuildSourceVersion() {
-	return "1.0.2".trim().replace(/^v/i, "");
+	return "0.0.1".trim().replace(/^v/i, "");
 }
 function normalizeVersion(value, fallback) {
 	if (typeof value !== "string") return fallback;
