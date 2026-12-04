@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- CamTube red rounded play-button badge centered inside 66dp adaptive safe zone -->
+    <path
+        android:fillColor="#FF0000"
+        android:pathData="M34,33 L74,33 C80.627,33 86,38.373 86,45 L86,63 C86,69.627 80.627,75 74,75 L34,75 C27.373,75 22,69.627 22,63 L22,45 C22,38.373 27.373,33 34,33 Z" />
+    <!-- Crisp white centered play triangle -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M47.5,43.5 L67.5,54 L47.5,64.5 Z" />
+</vector>
