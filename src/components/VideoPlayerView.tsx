@@ -145,14 +145,6 @@ function formatMediaTime(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-export interface VideoPlayerControlHandle {
-  play: () => void;
-  pause: () => void;
-  next: () => void;
-  previous: () => void;
-  isPlaying: () => boolean;
-}
-
 interface VideoPlayerViewProps {
   lang: Language;
   video: YouTubeVideo;
@@ -164,7 +156,6 @@ interface VideoPlayerViewProps {
   backgroundPlay: boolean;
   minimized: boolean;
   canPlayPrevious: boolean;
-  controlRef?: React.MutableRefObject<VideoPlayerControlHandle | null>;
   onToggleAutoPlay: () => void;
   onToggleBackgroundPlay: () => void;
   onMinimize: () => void;
@@ -195,7 +186,6 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
   backgroundPlay,
   minimized,
   canPlayPrevious,
-  controlRef,
   onToggleAutoPlay,
   onToggleBackgroundPlay,
   onMinimize,
@@ -1263,21 +1253,6 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
       playMedia();
     }
   }, [pauseMedia, playMedia]);
-
-  // Expose deterministic playback methods to external voice assistant controller
-  useEffect(() => {
-    if (!controlRef) return;
-    controlRef.current = {
-      play: () => playMedia(),
-      pause: () => pauseMedia(),
-      next: () => handlePlayNext(),
-      previous: () => handlePlayPrevious(),
-      isPlaying: () => isPlayingRef.current,
-    };
-    return () => {
-      controlRef.current = null;
-    };
-  }, [controlRef, handlePlayNext, handlePlayPrevious, pauseMedia, playMedia]);
 
   const handleSelectPlaybackRate = useCallback(
     (rate: number) => {

@@ -22,17 +22,13 @@ import {
 } from 'lucide-react';
 import { ChannelPageView } from './components/ChannelPageView.tsx';
 import { LanguageFlagSwitch } from './components/FlagIcon.tsx';
-import { KhmerVoiceAssistantModal } from './components/KhmerVoiceAssistantModal.tsx';
 import { LibraryView } from './components/LibraryView.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { PlaylistsView } from './components/PlaylistsView.tsx';
 import { ShortsPlayerView } from './components/ShortsPlayerView.tsx';
 import { SubscriptionsView } from './components/SubscriptionsView.tsx';
 import { VideoCard, type ChannelNavigationTarget } from './components/VideoCard.tsx';
-import {
-  VideoPlayerView,
-  type VideoPlayerControlHandle,
-} from './components/VideoPlayerView.tsx';
+import { VideoPlayerView } from './components/VideoPlayerView.tsx';
 import { useStatusBarTheme } from './hooks/useStatusBarTheme.ts';
 import { useVoiceSearch, type VoiceSearchErrorCode } from './hooks/useVoiceSearch.ts';
 import {
@@ -84,8 +80,6 @@ import type {
   SubscriptionRecord,
   VideoCategory,
   VideoInteractionRecord,
-  VoiceAssistantAction,
-  VoiceAssistantAppContext,
   WatchHistoryRecord,
   WatchLaterRecord,
   YouTubeVideo,
@@ -109,7 +103,6 @@ const LEGACY_THEME_STORAGE_KEY = 'khmtube_theme';
 
 export default function App() {
   const [lang, setLang] = useState<Language>('km');
-  const [khmerVoiceModalOpen, setKhmerVoiceModalOpen] = useState<boolean>(false);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       const saved =
@@ -194,7 +187,6 @@ export default function App() {
   const [activeVideo, setActiveVideo] = useState<YouTubeVideo | null>(null);
   const [playHistoryStack, setPlayHistoryStack] = useState<YouTubeVideo[]>([]);
   const [playerMinimized, setPlayerMinimized] = useState(false);
-  const playerControlRef = useRef<VideoPlayerControlHandle | null>(null);
 
   // Real-Time Autocomplete, Instant Results, Search Overlay (Mobile) & Dropdown (Desktop)
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
@@ -1401,154 +1393,6 @@ export default function App() {
     ? subscriptions.some((s) => s.channelId === activeChannelFilter.channelId)
     : false;
 
-  // Live CamTube context passed to the Khmer AI Voice Assistant for contextual dialogue & tool calls
-  const voiceAppContext: VoiceAssistantAppContext = React.useMemo(() => {
-    const visiblePool = activeChannelFilter ? channelVideos : displayedHomeVideos;
-    return {
-      activeTab: activeChannelFilter ? 'channel' : activeTab,
-      activeChannelTitle: activeChannelFilter?.channelTitle,
-      activeVideoTitle: activeVideo
-        ? lang === 'km' && activeVideo.titleKm
-          ? activeVideo.titleKm
-          : activeVideo.title
-        : undefined,
-      isVideoPlaying: Boolean(activeVideo && playerControlRef.current?.isPlaying()),
-      isPlayerMinimized: Boolean(activeVideo && playerMinimized),
-      visibleVideoTitles: visiblePool
-        .slice(0, 5)
-        .map((v) => (lang === 'km' && v.titleKm ? v.titleKm : v.title)),
-    };
-  }, [
-    activeChannelFilter,
-    activeTab,
-    activeVideo,
-    channelVideos,
-    displayedHomeVideos,
-    lang,
-    playerMinimized,
-  ]);
-
-  // Execute autonomous Gemini Function Calls (search, playback control, app navigation)
-  const handleExecuteVoiceAction = (action: VoiceAssistantAction) => {
-    if (action.type === 'search_content') {
-      const cleanQuery = action.query.trim();
-      if (!cleanQuery) return;
-      executeSearchRef.current(cleanQuery);
-      if (action.autoPlayTopResult) {
-        void searchVideos(cleanQuery, 'all')
-          .then((res) => {
-            const candidate = res.items?.[0] ?? res.shorts?.[0];
-            if (candidate) {
-              handleWatchVideo(candidate);
-            }
-          })
-          .catch(() => {
-            // Search results page is already open as fallback
-          });
-      }
-      return;
-    }
-
-    if (action.type === 'control_media_playback') {
-      const visiblePool = activeChannelFilter ? channelVideos : displayedHomeVideos;
-      switch (action.action) {
-        case 'pause': {
-          playerControlRef.current?.pause();
-          return;
-        }
-        case 'play':
-        case 'resume': {
-          if (activeVideo && playerControlRef.current) {
-            playerControlRef.current.play();
-          } else if (visiblePool[0]) {
-            handleWatchVideo(visiblePool[0]);
-          }
-          return;
-        }
-        case 'stop': {
-          playerControlRef.current?.pause();
-          setActiveVideo(null);
-          setPlayerMinimized(false);
-          return;
-        }
-        case 'next': {
-          if (activeVideo && playerControlRef.current) {
-            playerControlRef.current.next();
-          } else if (visiblePool[1]) {
-            handleWatchVideo(visiblePool[1]);
-          }
-          return;
-        }
-        case 'previous': {
-          if (activeVideo && playerControlRef.current) {
-            playerControlRef.current.previous();
-          }
-          return;
-        }
-        case 'play_video': {
-          let target: YouTubeVideo | undefined;
-          if (typeof action.videoIndex === 'number' && action.videoIndex >= 1) {
-            target = visiblePool[action.videoIndex - 1];
-          }
-          if (!target && action.videoTitleHint) {
-            const needle = action.videoTitleHint.toLowerCase();
-            target = visiblePool.find(
-              (v) =>
-                v.title.toLowerCase().includes(needle) ||
-                v.titleKm.toLowerCase().includes(needle) ||
-                v.channelTitle.toLowerCase().includes(needle)
-            );
-          }
-          if (!target) {
-            target = visiblePool[0];
-          }
-          if (target) {
-            handleWatchVideo(target);
-          }
-          return;
-        }
-      }
-      return;
-    }
-
-    if (action.type === 'navigate_app') {
-      switch (action.destination) {
-        case 'home':
-          handleNavSelect('home');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-          return;
-        case 'shorts':
-          handleNavSelect('shorts');
-          return;
-        case 'subscriptions':
-          handleNavSelect('subscriptions');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-          return;
-        case 'playlists':
-          handleNavSelect('playlists');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-          return;
-        case 'settings':
-        case 'library':
-          handleNavSelect('you');
-          window.scrollTo({
-            top: action.destination === 'settings' ? 420 : 0,
-            behavior: 'smooth',
-          });
-          return;
-        case 'back':
-          if (activeChannelFilter) {
-            handleBackFromChannel();
-          } else if (activeVideo && !playerMinimized) {
-            setPlayerMinimized(true);
-          } else if (activeTab !== 'home') {
-            handleNavSelect('home');
-          }
-          return;
-      }
-    }
-  };
-
   return (
     <div className="min-h-screen w-full overflow-x-hidden bg-white dark:bg-[#0F0F0F] text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors">
       {/* Sticky High-Contrast Opaque Top App Bar (Hidden when Watch Player is open so video pins firmly to top with zero white gap) */}
@@ -2265,7 +2109,6 @@ export default function App() {
               backgroundPlay={backgroundPlay}
               minimized={playerMinimized}
               canPlayPrevious={playHistoryStack.length > 0}
-              controlRef={playerControlRef}
               onToggleAutoPlay={handleToggleAutoPlay}
               onToggleBackgroundPlay={handleToggleBackgroundPlay}
               onMinimize={() => setPlayerMinimized(true)}
@@ -2719,10 +2562,6 @@ export default function App() {
                 darkMode={darkMode}
                 autoPlay={autoPlay}
                 backgroundPlay={backgroundPlay}
-                aiAssistantEnabled={voiceSearch.aiAssistantEnabled}
-                voiceInterimTranscript={voiceSearch.interimTranscript}
-                voiceResponseEnabled={voiceSearch.audioOutputEnabled}
-                voiceSpeaking={voiceSearch.isSpeaking}
                 watchHistory={watchHistory}
                 watchLater={watchLater}
                 interactions={interactions}
@@ -2733,67 +2572,12 @@ export default function App() {
                 onRemoveWatchLater={(id) => void handleRemoveWatchLaterById(id)}
                 onToggleAutoPlay={handleToggleAutoPlay}
                 onToggleBackgroundPlay={handleToggleBackgroundPlay}
-                onToggleAiAssistant={voiceSearch.toggleAiAssistant}
-                onToggleVoiceResponse={() => voiceSearch.toggleAudioOutput()}
-                onOpenVoiceAssistantModal={() => {
-                  if (voiceSearch.aiAssistantEnabled) {
-                    voiceSearch.stopAiAssistant();
-                  }
-                  setKhmerVoiceModalOpen(true);
-                }}
                 onToggleDarkMode={() => setDarkMode((d) => !d)}
                 onToggleLanguage={handleToggleLanguage}
               />
             ))}
         </main>
       </div>
-
-      {/* Persistent Real-time Khmer AI Voice Assistant ("ជំនួយការសំឡេង AI") with Global Continuous Toggle & Function Calling */}
-      <KhmerVoiceAssistantModal
-        lang={lang}
-        isOpen={khmerVoiceModalOpen}
-        isFullWatchOpen={isFullWatchOpen}
-        hasActiveMiniPlayer={Boolean(activeVideo && playerMinimized)}
-        appContext={voiceAppContext}
-        onOpen={() => {
-          if (voiceSearch.aiAssistantEnabled) {
-            voiceSearch.stopAiAssistant();
-          }
-          setKhmerVoiceModalOpen(true);
-        }}
-        onClose={() => setKhmerVoiceModalOpen(false)}
-        onExecuteAction={handleExecuteVoiceAction}
-        onBeforeStartListening={() => {
-          if (voiceSearch.aiAssistantEnabled) {
-            voiceSearch.stopAiAssistant();
-          }
-        }}
-      />
-
-      {/* Minimal floating status chip shown only while continuous AI Voice Assistant is enabled */}
-      {voiceSearch.aiAssistantEnabled && !isFullWatchOpen && !khmerVoiceModalOpen && (
-        <div
-          role="status"
-          className="fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-40 max-w-[92vw] rounded-full bg-[#161616]/95 text-white border border-white/15 shadow-2xl px-3.5 py-2 flex items-center gap-2.5 backdrop-blur-md"
-        >
-          <span className="relative flex h-2.5 w-2.5 shrink-0">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FF0000] opacity-80" />
-            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#FF0000]" />
-          </span>
-          <span className="text-xs font-medium truncate max-w-[220px] sm:max-w-xs">
-            {voiceSearch.interimTranscript ||
-              (lang === 'km' ? 'AI កំពុងស្តាប់...' : 'AI Assistant listening...')}
-          </span>
-          <button
-            type="button"
-            onClick={voiceSearch.stopAiAssistant}
-            aria-label={lang === 'km' ? 'បិទជំនួយការសំឡេង AI' : 'Stop AI Voice Assistant'}
-            className="w-6 h-6 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {/* Authentic 5-Tab Mobile Bottom Navigation Bar */}
       <nav

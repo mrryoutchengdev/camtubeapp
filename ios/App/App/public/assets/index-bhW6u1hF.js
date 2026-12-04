@@ -11444,6 +11444,191 @@ var require_client = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	checkDCE();
 	module.exports = require_react_dom_client_production();
 }));
+// \0vite/preload-helper.js
+var import_react = /* @__PURE__ */ __toESM(require_react());
+var import_client = require_client();
+var scriptRel = "modulepreload";
+var assetsURL = function(dep) {
+	return "/" + dep;
+};
+var seen = {};
+var failedCssLinks = {};
+var isCssPreloadUrl = function isCssPreloadUrl(url) {
+	return url.pathname.endsWith(".css");
+};
+var preloadOnce = function preloadOnce(seen, href, preload) {
+	if (href in seen) return seen[href];
+	const promise = preload();
+	if (!promise) {
+		seen[href] = void 0;
+		return;
+	}
+	const preloadPromise = promise.then(() => {
+		seen[href] = void 0;
+	}, (err) => {
+		delete seen[href];
+		throw err;
+	});
+	seen[href] = preloadPromise;
+	return preloadPromise;
+};
+var __vitePreload = function preload(baseModule, deps, importerUrl) {
+	let promise = Promise.resolve();
+	if (deps && deps.length > 0) {
+		let preloadedHrefs;
+		const cspNonceMeta = document.querySelector("meta[property=csp-nonce]");
+		const cspNonce = cspNonceMeta?.nonce || cspNonceMeta?.getAttribute("nonce");
+		function allSettled(promises) {
+			return Promise.all(promises.map((p) => Promise.resolve(p).then((value) => ({
+				status: "fulfilled",
+				value
+			}), (reason) => ({
+				status: "rejected",
+				reason
+			}))));
+		}
+		function importMetaResolve(specifier) {
+			if (import.meta.resolve) return new URL(import.meta.resolve(specifier));
+			return new URL(
+				specifier,
+				/** #__KEEP__ */
+				import.meta.url
+			);
+		}
+		promise = allSettled(deps.map((depString) => {
+			depString = assetsURL(depString, importerUrl);
+			const dep = importMetaResolve(depString);
+			const isCss = isCssPreloadUrl(dep);
+			return preloadOnce(seen, dep.href, () => {
+				if (preloadedHrefs === void 0) {
+					preloadedHrefs = {
+						all: /* @__PURE__ */ new Set(),
+						styles: /* @__PURE__ */ new Set()
+					};
+					const links = document.getElementsByTagName("link");
+					for (let i = links.length - 1; i >= 0; i--) {
+						const link = links[i];
+						preloadedHrefs.all.add(link.href);
+						if (link.rel === "stylesheet") preloadedHrefs.styles.add(link.href);
+					}
+				}
+				const preloadedHrefSet = isCss ? preloadedHrefs.styles : preloadedHrefs.all;
+				const failedCssLink = isCss ? failedCssLinks[dep.href] : void 0;
+				if (!failedCssLink && preloadedHrefSet.has(dep.href)) return;
+				const link = document.createElement("link");
+				link.rel = isCss ? "stylesheet" : scriptRel;
+				if (!isCss) link.as = "script";
+				link.crossOrigin = "";
+				link.href = dep.href;
+				if (cspNonce) link.setAttribute("nonce", cspNonce);
+				if (failedCssLink) delete failedCssLinks[dep.href];
+				if (failedCssLink?.isConnected) failedCssLink.replaceWith(link);
+				else document.head.appendChild(link);
+				if (isCss) return new Promise((res, rej) => {
+					const handleSettle = (e) => {
+						link.removeEventListener("load", handleSettle);
+						link.removeEventListener("error", handleSettle);
+						if (e.type === "error") {
+							failedCssLinks[dep.href] = link;
+							rej(/* @__PURE__ */ new Error(`Unable to preload CSS for ${dep}`));
+						} else res(e);
+					};
+					link.addEventListener("load", handleSettle);
+					link.addEventListener("error", handleSettle);
+				});
+			});
+		}).filter((p) => p !== void 0));
+	}
+	function handlePreloadError(err) {
+		const e = new Event("vite:preloadError", { cancelable: true });
+		e.payload = err;
+		window.dispatchEvent(e);
+		if (!e.defaultPrevented) throw err;
+	}
+	return promise.then((res) => {
+		for (const item of res || []) {
+			if (item.status !== "rejected") continue;
+			handlePreloadError(item.reason);
+		}
+		return baseModule().catch(handlePreloadError);
+	});
+};
+// ../../@vite-plugin-pwa/virtual:pwa-register
+var autoUpdateMode = "true";
+var selfDestroying = "false";
+var auto = autoUpdateMode === "true";
+var autoDestroy = selfDestroying === "true";
+function registerSW(options = {}) {
+	const { immediate = false, onNeedReload, onNeedRefresh, onOfflineReady, onRegistered, onRegisteredSW, onRegisterError } = options;
+	let wb;
+	let registerPromise;
+	let sendSkipWaitingMessage;
+	const updateServiceWorker = async (_reloadPage = true) => {
+		await registerPromise;
+		if (!auto) sendSkipWaitingMessage?.();
+	};
+	async function register() {
+		if ("serviceWorker" in navigator) {
+			wb = await __vitePreload(async () => {
+				const { Workbox } = await import("./workbox-window.prod.es5-CzJxx9q2.js");
+				return { Workbox };
+			}, []).then(({ Workbox }) => {
+				return new Workbox("/sw.js", {
+					scope: "/",
+					type: "classic"
+				});
+			}).catch((e) => {
+				onRegisterError?.(e);
+			});
+			if (!wb) return;
+			sendSkipWaitingMessage = () => {
+				wb?.messageSkipWaiting();
+			};
+			if (!autoDestroy) {
+				if (auto) {
+					wb.addEventListener("activated", (event) => {
+						if (event.isUpdate || event.isExternal) {
+							if (onNeedReload) onNeedReload();
+							else window.location.reload();
+						}
+					});
+					wb.addEventListener("installed", (event) => {
+						if (!event.isUpdate) onOfflineReady?.();
+					});
+				} else {
+					let onNeedRefreshCalled = false;
+					const showSkipWaitingPrompt = () => {
+						onNeedRefreshCalled = true;
+						wb?.addEventListener("controlling", (event) => {
+							if (event.isUpdate) {
+								if (onNeedReload) onNeedReload();
+								else window.location.reload();
+							}
+						});
+						onNeedRefresh?.();
+					};
+					wb.addEventListener("installed", (event) => {
+						if (typeof event.isUpdate === "undefined") {
+							if (typeof event.isExternal !== "undefined") {
+								if (event.isExternal) showSkipWaitingPrompt();
+								else !onNeedRefreshCalled && onOfflineReady?.();
+							} else !onNeedRefreshCalled && onOfflineReady?.();
+						} else if (!event.isUpdate) onOfflineReady?.();
+					});
+					wb.addEventListener("waiting", showSkipWaitingPrompt);
+				}
+			}
+			wb.register({ immediate }).then((r) => {
+				if (onRegisteredSW) onRegisteredSW("/sw.js", r);
+				else onRegistered?.(r);
+			}).catch((e) => {
+				onRegisterError?.(e);
+			});
+		}
+	}
+	registerPromise = register();
+	return updateServiceWorker;
+}
 // node_modules/lucide-react/dist/esm/shared/src/utils.js
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -11482,7 +11667,6 @@ var defaultAttributes = {
 	strokeLinejoin: "round"
 };
 // node_modules/lucide-react/dist/esm/Icon.js
-var import_react = /* @__PURE__ */ __toESM(require_react());
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -11552,6 +11736,30 @@ var BellOff = createLucideIcon("bell-off", [
 	["path", {
 		d: "M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05",
 		key: "1hqiys"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var BellRing = createLucideIcon("bell-ring", [
+	["path", {
+		d: "M10.268 21a2 2 0 0 0 3.464 0",
+		key: "vwvbt9"
+	}],
+	["path", {
+		d: "M22 8c0-2.3-.8-4.3-2-6",
+		key: "5bb3ad"
+	}],
+	["path", {
+		d: "M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326",
+		key: "11g9vi"
+	}],
+	["path", {
+		d: "M4 2C2.8 3.7 2 5.7 2 8",
+		key: "tap9e0"
 	}]
 ]);
 /**
@@ -11687,18 +11895,42 @@ var EllipsisVertical = createLucideIcon("ellipsis-vertical", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var ExternalLink = createLucideIcon("external-link", [
-	["path", {
-		d: "M15 3h6v6",
-		key: "1q9fwt"
+var Film = createLucideIcon("film", [
+	["rect", {
+		width: "18",
+		height: "18",
+		x: "3",
+		y: "3",
+		rx: "2",
+		key: "afitv7"
 	}],
 	["path", {
-		d: "M10 14 21 3",
-		key: "gplh6r"
+		d: "M7 3v18",
+		key: "bbkbws"
 	}],
 	["path", {
-		d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
-		key: "a6xqqp"
+		d: "M3 7.5h4",
+		key: "zfgn84"
+	}],
+	["path", {
+		d: "M3 12h18",
+		key: "1i2n21"
+	}],
+	["path", {
+		d: "M3 16.5h4",
+		key: "1230mu"
+	}],
+	["path", {
+		d: "M17 3v18",
+		key: "in4fa5"
+	}],
+	["path", {
+		d: "M17 7.5h4",
+		key: "myr1c1"
+	}],
+	["path", {
+		d: "M17 16.5h4",
+		key: "go4c1d"
 	}]
 ]);
 /**
@@ -11829,6 +12061,51 @@ var Image$1 = createLucideIcon("image", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var Laptop = createLucideIcon("laptop", [["path", {
+	d: "M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z",
+	key: "1pdavp"
+}], ["path", {
+	d: "M20.054 15.987H3.946",
+	key: "14rxg9"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var ListOrdered = createLucideIcon("list-ordered", [
+	["path", {
+		d: "M11 5h10",
+		key: "1cz7ny"
+	}],
+	["path", {
+		d: "M11 12h10",
+		key: "1438ji"
+	}],
+	["path", {
+		d: "M11 19h10",
+		key: "11t30w"
+	}],
+	["path", {
+		d: "M4 4h1v5",
+		key: "10yrso"
+	}],
+	["path", {
+		d: "M4 9h2",
+		key: "r1h2o0"
+	}],
+	["path", {
+		d: "M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02",
+		key: "xtkcd5"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var ListPlus = createLucideIcon("list-plus", [
 	["path", {
 		d: "M16 5H3",
@@ -11884,42 +12161,6 @@ var ListVideo = createLucideIcon("list-video", [
 var LoaderCircle = createLucideIcon("loader-circle", [["path", {
 	d: "M21 12a9 9 0 1 1-6.219-8.56",
 	key: "13zald"
-}]]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
-var LockOpen = createLucideIcon("lock-open", [["rect", {
-	width: "18",
-	height: "11",
-	x: "3",
-	y: "11",
-	rx: "2",
-	ry: "2",
-	key: "1w4ew1"
-}], ["path", {
-	d: "M7 11V7a5 5 0 0 1 9.9-1",
-	key: "1mm8w8"
-}]]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
-var Lock = createLucideIcon("lock", [["rect", {
-	width: "18",
-	height: "11",
-	x: "3",
-	y: "11",
-	rx: "2",
-	ry: "2",
-	key: "1w4ew1"
-}], ["path", {
-	d: "M7 11V7a5 5 0 0 1 10 0v4",
-	key: "fwvmzm"
 }]]);
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -12051,6 +12292,36 @@ var Minimize = createLucideIcon("minimize", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var Monitor = createLucideIcon("monitor", [
+	["rect", {
+		width: "20",
+		height: "14",
+		x: "2",
+		y: "3",
+		rx: "2",
+		key: "48i651"
+	}],
+	["line", {
+		x1: "8",
+		x2: "16",
+		y1: "21",
+		y2: "21",
+		key: "1svkeh"
+	}],
+	["line", {
+		x1: "12",
+		x2: "12",
+		y1: "17",
+		y2: "21",
+		key: "vw1qmm"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Moon = createLucideIcon("moon", [["path", {
 	d: "M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401",
 	key: "kfwtm"
@@ -12172,6 +12443,30 @@ var RefreshCw = createLucideIcon("refresh-cw", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var Repeat = createLucideIcon("repeat", [
+	["path", {
+		d: "m17 2 4 4-4 4",
+		key: "nntrym"
+	}],
+	["path", {
+		d: "M3 11v-1a4 4 0 0 1 4-4h14",
+		key: "84bu3i"
+	}],
+	["path", {
+		d: "m7 22-4-4 4-4",
+		key: "1wqhfi"
+	}],
+	["path", {
+		d: "M21 13v1a4 4 0 0 1-4 4H3",
+		key: "1rx37r"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Search = createLucideIcon("search", [["path", {
 	d: "m21 21-4.34-4.34",
 	key: "14j7rj"
@@ -12181,34 +12476,6 @@ var Search = createLucideIcon("search", [["path", {
 	r: "8",
 	key: "4ej97u"
 }]]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
-var Settings2 = createLucideIcon("settings-2", [
-	["path", {
-		d: "M14 17H5",
-		key: "gfn3mx"
-	}],
-	["path", {
-		d: "M19 7h-9",
-		key: "6i9tg"
-	}],
-	["circle", {
-		cx: "17",
-		cy: "17",
-		r: "3",
-		key: "18b49y"
-	}],
-	["circle", {
-		cx: "7",
-		cy: "7",
-		r: "3",
-		key: "dfmy0x"
-	}]
-]);
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -12262,6 +12529,34 @@ var Share2 = createLucideIcon("share-2", [
 		y1: "6.51",
 		y2: "10.49",
 		key: "1n3mei"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var Shuffle = createLucideIcon("shuffle", [
+	["path", {
+		d: "m18 14 4 4-4 4",
+		key: "10pe0f"
+	}],
+	["path", {
+		d: "m18 2 4 4-4 4",
+		key: "pucp1d"
+	}],
+	["path", {
+		d: "M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22",
+		key: "1ailkh"
+	}],
+	["path", {
+		d: "M2 6h1.972a4 4 0 0 1 3.6 2.2",
+		key: "km57vx"
+	}],
+	["path", {
+		d: "M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45",
+		key: "os18l9"
 	}]
 ]);
 /**
@@ -12471,6 +12766,38 @@ var Upload = createLucideIcon("upload", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var UserPlus = createLucideIcon("user-plus", [
+	["path", {
+		d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2",
+		key: "1yyitq"
+	}],
+	["circle", {
+		cx: "9",
+		cy: "7",
+		r: "4",
+		key: "nufk8"
+	}],
+	["line", {
+		x1: "19",
+		x2: "19",
+		y1: "8",
+		y2: "14",
+		key: "1bvyxn"
+	}],
+	["line", {
+		x1: "22",
+		x2: "16",
+		y1: "11",
+		y2: "11",
+		key: "1shjgl"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var User$1 = createLucideIcon("user", [["path", {
 	d: "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2",
 	key: "975kel"
@@ -12479,6 +12806,23 @@ var User$1 = createLucideIcon("user", [["path", {
 	cy: "7",
 	r: "4",
 	key: "17ys0d"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var Video = createLucideIcon("video", [["path", {
+	d: "m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5",
+	key: "ftymec"
+}], ["rect", {
+	x: "2",
+	y: "6",
+	width: "14",
+	height: "12",
+	rx: "2",
+	key: "158x01"
 }]]);
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -12529,743 +12873,6 @@ var X$1 = createLucideIcon("x", [["path", {
 	d: "m6 6 12 12",
 	key: "d8bk6v"
 }]]);
-// src/lib/i18n.ts
-var import_client = require_client();
-var CATEGORY_LABELS = {
-	all: {
-		km: "ទាំងអស់",
-		en: "All"
-	},
-	khmer_songs: {
-		km: "ចម្រៀងខ្មែរ",
-		en: "Khmer Songs"
-	},
-	music: {
-		km: "ចម្រៀង",
-		en: "Music"
-	},
-	sports: {
-		km: "កីឡា",
-		en: "Sports"
-	},
-	movies: {
-		km: "ភាពយន្ត",
-		en: "Movies"
-	},
-	cartoons: {
-		km: "តុក្កតា",
-		en: "Cartoons"
-	},
-	news: {
-		km: "ព័ត៌មាន",
-		en: "News"
-	},
-	gaming: {
-		km: "ហ្គេម",
-		en: "Gaming"
-	},
-	comedy: {
-		km: "កំប្លែង",
-		en: "Comedy"
-	},
-	cambodia: {
-		km: "កម្ពុជា",
-		en: "Cambodia"
-	},
-	tech: {
-		km: "បច្ចេកវិទ្យា",
-		en: "Tech"
-	},
-	live: {
-		km: "ផ្សាយផ្ទាល់",
-		en: "Live"
-	},
-	education: {
-		km: "អប់រំ",
-		en: "Education"
-	},
-	kids: {
-		km: "កុមារ",
-		en: "Kids"
-	}
-};
-var HOME_CATEGORY_CHIPS = [
-	"all",
-	"khmer_songs",
-	"music",
-	"sports",
-	"movies",
-	"cartoons",
-	"news",
-	"gaming",
-	"cambodia",
-	"tech",
-	"live",
-	"education"
-];
-var UI_TEXT = {
-	km: {
-		brand: "CamTube",
-		navHome: "ទំព័រដើម",
-		navShorts: "វីដេអូខ្លី",
-		navSubscriptions: "ជាវ",
-		navPlaylists: "បញ្ជីចាក់",
-		navYou: "អ្នក",
-		searchPlaceholder: "ស្វែងរកលើ CamTube...",
-		searchBtn: "ស្វែងរក",
-		signInGoogle: "ចូលគណនី Google",
-		signOut: "ចាកចេញ",
-		roleAdmin: "អ្នកគ្រប់គ្រង",
-		roleUser: "សមាជិក",
-		installApp: "ដំឡើងកម្មវិធី PWA",
-		installIOS: "ដំឡើងលើ iOS",
-		offlineNotice: "គ្មានអ៊ីនធឺណិត — កំពុងប្រើទិន្នន័យក្នុងម៉ាស៊ីន",
-		offlineQueuedCount: "កំពុងរង់ចាំ Sync",
-		offlineSyncing: "កំពុង Sync សកម្មភាពក្រៅបណ្តាញ...",
-		offlineSyncNow: "Sync ឥឡូវ",
-		offlineSyncedToast: "បាន Sync សកម្មភាពក្រៅបណ្តាញដោយជោគជ័យ",
-		offlineQueuedToast: "គ្មានអ៊ីនធឺណិត — បានរក្សាទុកក្នុងជួរ Sync អូតូ",
-		views: "ដង",
-		like: "ចូលចិត្ត",
-		dislike: "មិនចូលចិត្ត",
-		share: "ចែករំលែក",
-		subscribe: "ជាវ",
-		subscribed: "បានជាវ",
-		unsubscribe: "ដកការជាវ",
-		saveToPlaylist: "បញ្ជីចាក់",
-		watchLater: "មើលពេលក្រោយ",
-		savedWatchLater: "បានរក្សាទុក",
-		removeWatchLater: "ដកចេញពីមើលពេលក្រោយ",
-		madeForKids: "សម្រាប់កុមារ",
-		noVideosFound: "រកមិនឃើញវីដេអូត្រូវនឹងពាក្យស្វែងរកទេ។",
-		clearSearch: "សម្អាតការស្វែងរក",
-		createPlaylist: "បង្កើតបញ្ជីចាក់ថ្មី",
-		editPlaylist: "កែប្រែបញ្ជីចាក់",
-		deletePlaylist: "លុបបញ្ជីចាក់",
-		playlistTitle: "ឈ្មោះបញ្ជីចាក់",
-		playlistDesc: "ការពណ៌នាខ្លី",
-		playlistCategory: "ប្រភេទ",
-		playlistCover: "រូបភាពគម្រប (PNG/JPG/WebP ≤ 2MB)",
-		uploadCover: "បង្ហោះរូបភាពគម្រប",
-		uploading: "កំពុងបង្ហោះ...",
-		publicPlaylist: "បើកជាសាធារណៈ",
-		save: "រក្សាទុក",
-		cancel: "បោះបង់",
-		confirmDeleteTitle: "បញ្ជាក់ការលុប",
-		confirmDeletePlaylistMsg: "តើអ្នកប្រាកដថាចង់លុបបញ្ជីចាក់នេះ និងវីដេអូទាំងអស់នៅខាងក្នុងមែនទេ?",
-		confirmUnsubscribeMsg: "តើអ្នកប្រាកដថាចង់ដកការជាវឆានែលនេះមែនទេ?",
-		confirm: "បញ្ជាក់",
-		emptyPlaylists: "អ្នកមិនទាន់មានបញ្ជីចាក់នៅឡើយទេ។ បង្កើតបញ្ជីចាក់ដំបូងដើម្បីរៀបចំវីដេអូដែលអ្នកចូលចិត្ត។",
-		emptySubscriptions: "អ្នកមិនទាន់បានជាវឆានែលណាមួយទេ។ ចុច \"ជាវ\" លើវីដេអូណាមួយ ដើម្បីតាមដានវីដេអូថ្មីៗនៅទីនេះ។",
-		watchHistoryTitle: "ប្រវត្តិទស្សនា",
-		likedVideosTitle: "វីដេអូដែលបានចូលចិត្ត",
-		watchLaterTitle: "មើលពេលក្រោយ",
-		clearHistory: "សម្អាត",
-		emptyHistory: "មិនទាន់មានប្រវត្តិទស្សនាទេ។",
-		emptyWatchLater: "មិនទាន់មានវីដេអូក្នុងបញ្ជីមើលពេលក្រោយទេ។",
-		emptyLikedVideos: "មិនទាន់មានវីដេអូដែលអ្នកបានចុចចូលចិត្តទេ។",
-		localSyncBanner: "ទិន្នន័យទាំងអស់ត្រូវបានរក្សាទុកអូតូក្នុងម៉ាស៊ីន (SQLite)។ ចូលគណនី Google ដើម្បី Sync ឆ្លងឧបករណ៍។",
-		videoNotes: "កំណត់ចំណាំ",
-		addNotesPlaceholder: "សរសេរចំណាំសម្រាប់វីដេអូនេះ...",
-		removeFromPlaylist: "ដកចេញ",
-		videosCount: "វីដេអូ",
-		backToExplore: "ត្រឡប់ក្រោយ",
-		toastSaved: "បានរក្សាទុកដោយជោគជ័យ",
-		toastDeleted: "បានលុបដោយជោគជ័យ",
-		toastLiked: "បានចូលចិត្តវីដេអូ",
-		toastDisliked: "បានធ្វើបច្ចុប្បន្នភាពការវាយតម្លៃ",
-		toastSubscribed: "បានជាវឆានែល",
-		toastUnsubscribed: "បានដកការជាវឆានែល",
-		toastAddedToPlaylist: "បានបញ្ចូលទៅក្នុងបញ្ជីចាក់",
-		toastSavedWatchLater: "បានរក្សាទុកក្នុងបញ្ជី \"មើលពេលក្រោយ\"",
-		toastRemovedWatchLater: "បានដកចេញពីបញ្ជី \"មើលពេលក្រោយ\"",
-		toastLinkCopied: "បានចម្លងតំណវីដេអូ",
-		validationTitleReq: "សូមបញ្ចូលឈ្មោះបញ្ជីចាក់ (១–១២០ តួអក្សរ)។",
-		autoPlay: "ចាក់ស្វ័យប្រវត្តិ",
-		autoPlayOn: "បើក",
-		autoPlayOff: "បិទ",
-		autoPlayEnabledToast: "បានបើកការចាក់ស្វ័យប្រវត្តិ",
-		autoPlayDisabledToast: "បានបិទការចាក់ស្វ័យប្រវត្តិ",
-		recentSearches: "ការស្វែងរកថ្មីៗ",
-		clearRecentSearches: "សម្អាតទាំងអស់",
-		removeSearchItem: "លុបការស្វែងរក",
-		downloadAndroidApk: "ទាញយក Android APK",
-		downloadLatestApkFile: "ទាញយក camtube-debug.apk ចុងក្រោយ",
-		viewAllReleases: "មើល GitHub Releases ទាំងអស់",
-		configureGithubRepo: "កំណត់ GitHub Repository",
-		githubRepoLabel: "GitHub Repository (ឧ. username/camtube)",
-		apkModalSubtitle: "រាល់ពេល Push ទៅ branch main, GitHub Actions នឹង Build ឯកសារ camtube-debug.apk ដោយស្វ័យប្រវត្តិ និងដាក់ក្នុង GitHub Releases។",
-		apkRepoInvalidError: "សូមបញ្ចូលទម្រង់ owner/repo ឬតំណ https://github.com/owner/repo ឱ្យបានត្រឹមត្រូវ។",
-		shortsTitle: "វីដេអូខ្លី",
-		shortsSubtitle: "វីដេអូខ្លី",
-		upNext: "វីដេអូបន្ទាប់",
-		commentsTitle: "មតិយោបល់",
-		addCommentPlaceholder: "បន្ថែមមតិយោបល់...",
-		postComment: "បញ្ជូន",
-		emptyComments: "មិនទាន់មានមតិយោបល់នៅឡើយទេ។ ក្លាយជាអ្នកដំបូងដែលបញ្ចេញមតិ!",
-		showMore: "មើលបន្ថែម",
-		showLess: "បង្ហាញតិច",
-		settingsTitle: "ការកំណត់កម្មវិធី",
-		darkModeLabel: "ផ្ទាំងងងឹត",
-		languageLabel: "ភាសា",
-		installAndDownloadTitle: "ដំឡើងកម្មវិធី និងទាញយក APK",
-		allChannels: "ទាំងអស់",
-		deleteComment: "លុប",
-		youProfileName: "អ្នកប្រើប្រាស់ CamTube",
-		youSubtitle: "រក្សាទុកអូតូក្នុងឧបករណ៍",
-		addToPlaylistTitle: "រក្សាទុកក្នុងបញ្ជីចាក់",
-		quickNewPlaylist: "ឈ្មោះបញ្ជីចាក់ថ្មី...",
-		localProfileBtn: "គណនីក្នុងម៉ាស៊ីន",
-		localProfileEdit: "កែប្រែគណនី",
-		localProfileTitle: "បង្កើតគណនីប្រើប្រាស់ភ្លាមៗ",
-		localProfileEditTitle: "កែប្រែគណនីក្នុងម៉ាស៊ីន",
-		localProfileSubtitle: "រក្សាទុកការជាវ បញ្ជីចាក់ ការចូលចិត្ត ប្រវត្តិទស្សនា និងមតិយោបល់ដោយស្វ័យប្រវត្តិលើទូរស័ព្ទនេះ ដោយមិនចាំបាច់ចាកចេញពីកម្មវិធី។",
-		localProfileNameLabel: "ឈ្មោះបង្ហាញ",
-		localProfileNamePlaceholder: "ឧ. សុខា",
-		localProfileColorLabel: "ជ្រើសរើសពណ៌រូបតំណាង",
-		localProfileBadgeLabel: "ស្លាកសញ្ញា (ជម្រើស)",
-		localProfileContinueNow: "បន្តប្រើភ្លាមៗ",
-		localProfileSaveBtn: "រក្សាទុកគណនី",
-		localProfileFallbackNotice: "ផ្ទាំងចូលគណនីត្រូវបានរារាំង — សូមប្រើគណនីក្នុងម៉ាស៊ីនភ្លាមៗនៅទីនេះ។",
-		localProfileSavedToast: "បានរក្សាទុកគណនីក្នុងម៉ាស៊ីនដោយជោគជ័យ",
-		localProfileActiveSubtitle: "គណនីក្នុងម៉ាស៊ីន",
-		backgroundPlay: "ស្តាប់ក្នុងផ្ទៃខាងក្រោយ",
-		backgroundPlayActive: "កំពុងលេងក្នុងផ្ទៃខាងក្រោយ",
-		backgroundPlayEnabledToast: "បានបើកការស្តាប់តន្ត្រីក្នុងផ្ទៃខាងក្រោយ",
-		backgroundPlayDisabledToast: "បានបិទការស្តាប់ក្នុងផ្ទៃខាងក្រោយ",
-		minimizePlayer: "បង្រួមកម្មវិធីចាក់",
-		expandPlayer: "បើកពេញអេក្រង់",
-		closeMiniPlayer: "បិទកម្មវិធីចាក់",
-		playNext: "បន្ត",
-		pullToRefresh: "ទាញចុះក្រោមដើម្បីផ្ទុកវីដេអូថ្មី",
-		releaseToRefresh: "លែងដៃដើម្បីផ្ទុកថ្មី",
-		refreshingFeed: "កំពុងផ្ទុកវីដេអូថ្មីៗ...",
-		loadingMoreVideos: "កំពុងផ្ទុកវីដេអូបន្ថែម...",
-		loadMoreVideos: "ផ្ទុកវីដេអូបន្ថែម",
-		endOfFeed: "បានបង្ហាញវីដេអូទាំងអស់ហើយ",
-		videoMode: "វីដេអូ",
-		audioMode: "តន្ត្រី",
-		audioModeSubtitle: "កំពុងចាក់ក្នុងរបៀបស្តាប់តន្ត្រី",
-		playbackSpeed: "ល្បឿន",
-		captions: "អក្សររត់ (CC)",
-		captionsOn: "បានបើកអក្សររត់ (CC)",
-		captionsOff: "បានបិទអក្សររត់ (CC)",
-		switchLanguage: "ប្តូរភាសា (ខ្មែរ / English)",
-		instantSuggestions: "ការណែនាំភ្លាមៗ",
-		matchingVideos: "វីដេអូដែលត្រូវគ្នា",
-		enterFullscreen: "ពេញអេក្រង់",
-		exitFullscreen: "ចាកចេញពីពេញអេក្រង់",
-		orientationLock: "ចាក់សោទិសអេក្រង់",
-		orientationLocked: "បានចាក់សោទិសអេក្រង់",
-		orientationUnlocked: "បានដោះសោទិសអេក្រង់",
-		fillScreen: "បំពេញអេក្រង់",
-		fitScreen: "សមល្មម",
-		muteAudio: "បិទសំឡេង",
-		unmuteAudio: "បើកសំឡេង",
-		playPrevious: "ថយក្រោយ",
-		rewind10: "ថយក្រោយ ១០ វិនាទី",
-		forward10: "ទៅមុខ ១០ វិនាទី",
-		channelVideosTitle: "វីដេអូពីឆានែល",
-		viewChannel: "មើលឆានែល",
-		backToHomeFeed: "ត្រឡប់ទៅទំព័រដើម",
-		randomDiscoveryTag: "ប្រធានបទថ្មីៗ",
-		libraryTitle: "បណ្ណាល័យរបស់អ្នក",
-		voiceSearch: "ស្វែងរកដោយសំឡេង",
-		voiceSearchStop: "បញ្ឈប់ការស្តាប់",
-		voiceListeningKm: "កំពុងស្តាប់ជាភាសាខ្មែរ...",
-		voiceListeningEn: "កំពុងស្តាប់ជាភាសាអង់គ្លេស...",
-		voiceSpeakNow: "សូមនិយាយឥឡូវនេះ...",
-		voiceSearchUnsupported: "កម្មវិធីរុករកនេះមិនទាន់គាំទ្រការស្វែងរកដោយសំឡេងទេ។",
-		voiceSearchDenied: "សូមអនុញ្ញាតសិទ្ធិមីក្រូហ្វូនដើម្បីស្វែងរកដោយសំឡេង។",
-		voiceSearchNoSpeech: "មិនឮសំឡេងទេ — សូមសាកល្បងម្តងទៀត។",
-		voiceSearchError: "ការស្វែងរកដោយសំឡេងមិនជោគជ័យ — សូមសាកល្បងម្តងទៀត។",
-		iosBannerTitle: "ដំឡើង CamTube លើអេក្រង់ដើម",
-		iosBannerSteps: "ចុចប៊ូតុង Share → \"Add to Home Screen\"",
-		dismissBanner: "បិទការជូនដំណឹង",
-		volume: "សំឡេង",
-		goHome: "ទំព័រដើម",
-		closeToHome: "បិទទៅទំព័រដើម",
-		zoomOriginal: "ដើម",
-		zoomFill: "ពេញអេក្រង់",
-		zoomOriginalHud: "ទំហំដើម (16:9)",
-		zoomFillHud: "ពង្រីកពេញអេក្រង់",
-		personalizedFeedTag: "សម្រាប់អ្នក",
-		searchFilterAll: "ទាំងអស់",
-		searchFilterVideos: "វីដេអូ",
-		searchFilterShorts: "វីដេអូខ្លី",
-		subscribersSuffix: "អ្នកជាវ",
-		loadingMoreShorts: "កំពុងផ្ទុកវីដេអូខ្លីថ្មីៗ...",
-		refreshShorts: "ផ្ទុកវីដេអូខ្លីថ្មី",
-		loadingMoreRelated: "កំពុងផ្ទុកវីដេអូពាក់ព័ន្ធបន្ថែម...",
-		loadMoreRelated: "ផ្ទុកវីដេអូបន្ថែម"
-	},
-	en: {
-		brand: "CamTube",
-		navHome: "Home",
-		navShorts: "Shorts",
-		navSubscriptions: "Subscriptions",
-		navPlaylists: "Playlists",
-		navYou: "You",
-		searchPlaceholder: "Search CamTube...",
-		searchBtn: "Search",
-		signInGoogle: "Sign in with Google",
-		signOut: "Sign Out",
-		roleAdmin: "Admin",
-		roleUser: "Member",
-		installApp: "Install PWA App",
-		installIOS: "Install on iOS",
-		offlineNotice: "Offline — showing locally cached data",
-		offlineQueuedCount: "queued to sync",
-		offlineSyncing: "Syncing offline actions...",
-		offlineSyncNow: "Sync now",
-		offlineSyncedToast: "Synced offline actions",
-		offlineQueuedToast: "Offline — action queued for automatic sync",
-		views: "views",
-		like: "Like",
-		dislike: "Dislike",
-		share: "Share",
-		subscribe: "Subscribe",
-		subscribed: "Subscribed",
-		unsubscribe: "Unsubscribe",
-		saveToPlaylist: "Save",
-		watchLater: "Watch Later",
-		savedWatchLater: "Saved",
-		removeWatchLater: "Remove from Watch Later",
-		madeForKids: "Made for Kids",
-		noVideosFound: "No videos matched your search.",
-		clearSearch: "Clear Search",
-		createPlaylist: "New Playlist",
-		editPlaylist: "Edit Playlist",
-		deletePlaylist: "Delete Playlist",
-		playlistTitle: "Playlist Title",
-		playlistDesc: "Description",
-		playlistCategory: "Category",
-		playlistCover: "Cover Artwork (PNG/JPG/WebP ≤ 2MB)",
-		uploadCover: "Upload Cover Image",
-		uploading: "Uploading...",
-		publicPlaylist: "Public playlist",
-		save: "Save",
-		cancel: "Cancel",
-		confirmDeleteTitle: "Confirm Deletion",
-		confirmDeletePlaylistMsg: "Delete this playlist and all videos saved inside it?",
-		confirmUnsubscribeMsg: "Unsubscribe from this channel?",
-		confirm: "Confirm",
-		emptyPlaylists: "No playlists yet. Create one to organize your favorite videos.",
-		emptySubscriptions: "No channel subscriptions yet. Tap Subscribe on any video to see its uploads here.",
-		watchHistoryTitle: "History",
-		likedVideosTitle: "Liked videos",
-		watchLaterTitle: "Watch Later",
-		clearHistory: "Clear all",
-		emptyHistory: "Videos you watch will appear here.",
-		emptyWatchLater: "Save videos to Watch Later from any video menu.",
-		emptyLikedVideos: "Videos you like will appear here.",
-		localSyncBanner: "All data persists automatically on this device.",
-		videoNotes: "Notes",
-		addNotesPlaceholder: "Add personal notes...",
-		removeFromPlaylist: "Remove",
-		videosCount: "videos",
-		backToExplore: "Back",
-		toastSaved: "Saved",
-		toastDeleted: "Deleted",
-		toastLiked: "Added to Liked videos",
-		toastDisliked: "Rating updated",
-		toastSubscribed: "Subscription added",
-		toastUnsubscribed: "Subscription removed",
-		toastAddedToPlaylist: "Saved to playlist",
-		toastSavedWatchLater: "Saved to Watch Later",
-		toastRemovedWatchLater: "Removed from Watch Later",
-		toastLinkCopied: "Link copied to clipboard",
-		validationTitleReq: "Please enter a playlist title (1–120 characters).",
-		autoPlay: "Auto-play",
-		autoPlayOn: "On",
-		autoPlayOff: "Off",
-		autoPlayEnabledToast: "Auto-play enabled",
-		autoPlayDisabledToast: "Auto-play disabled",
-		recentSearches: "Recent Searches",
-		clearRecentSearches: "Clear all",
-		removeSearchItem: "Remove search",
-		downloadAndroidApk: "Download Android APK",
-		downloadLatestApkFile: "Download Latest camtube-debug.apk",
-		viewAllReleases: "View GitHub Releases",
-		configureGithubRepo: "Configure GitHub Repository",
-		githubRepoLabel: "GitHub Repository (e.g. username/camtube)",
-		apkModalSubtitle: "Every push to main triggers GitHub Actions to build camtube-debug.apk and publish it to your latest GitHub Release.",
-		apkRepoInvalidError: "Enter a valid owner/repo slug or https://github.com/owner/repo URL.",
-		shortsTitle: "Shorts",
-		shortsSubtitle: "Short videos",
-		upNext: "Up Next",
-		commentsTitle: "Comments",
-		addCommentPlaceholder: "Add a comment...",
-		postComment: "Comment",
-		emptyComments: "No comments yet. Be the first to share your thoughts!",
-		showMore: "...more",
-		showLess: "Show less",
-		settingsTitle: "App Settings",
-		darkModeLabel: "Dark theme",
-		languageLabel: "Language",
-		installAndDownloadTitle: "Install App & Android APK",
-		allChannels: "All",
-		deleteComment: "Delete",
-		youProfileName: "CamTube",
-		youSubtitle: "Saved locally on this device",
-		addToPlaylistTitle: "Save video to...",
-		quickNewPlaylist: "New playlist name...",
-		localProfileBtn: "Local Profile",
-		localProfileEdit: "Edit Profile",
-		localProfileTitle: "Instant Local Profile",
-		localProfileEditTitle: "Edit Local Profile",
-		localProfileSubtitle: "Subscriptions, playlists, likes, and watch history save permanently on this device.",
-		localProfileNameLabel: "Display Name",
-		localProfileNamePlaceholder: "e.g. Sokha",
-		localProfileColorLabel: "Pick Avatar Color",
-		localProfileBadgeLabel: "Avatar Tag (Optional)",
-		localProfileContinueNow: "Continue Immediately",
-		localProfileSaveBtn: "Save Profile",
-		localProfileFallbackNotice: "Continue locally on this device.",
-		localProfileSavedToast: "Saved",
-		localProfileActiveSubtitle: "Saved on this device",
-		backgroundPlay: "Background Play",
-		backgroundPlayActive: "Playing in background",
-		backgroundPlayEnabledToast: "Background music play enabled",
-		backgroundPlayDisabledToast: "Background play disabled",
-		minimizePlayer: "Minimize",
-		expandPlayer: "Expand player",
-		closeMiniPlayer: "Close player",
-		playNext: "Next",
-		pullToRefresh: "Pull down to refresh",
-		releaseToRefresh: "Release to refresh",
-		refreshingFeed: "Refreshing feed...",
-		loadingMoreVideos: "Loading more videos...",
-		loadMoreVideos: "Load more videos",
-		endOfFeed: "You have reached the end of the feed",
-		videoMode: "Video",
-		audioMode: "Music",
-		audioModeSubtitle: "Playing in Music Audio Mode",
-		playbackSpeed: "Speed",
-		captions: "Captions (CC)",
-		captionsOn: "Captions turned on",
-		captionsOff: "Captions turned off",
-		switchLanguage: "Switch language (English / Khmer)",
-		instantSuggestions: "Suggestions",
-		matchingVideos: "Matching videos",
-		enterFullscreen: "Fullscreen",
-		exitFullscreen: "Exit fullscreen",
-		orientationLock: "Orientation lock",
-		orientationLocked: "Orientation locked",
-		orientationUnlocked: "Orientation unlocked",
-		fillScreen: "Fill screen",
-		fitScreen: "Fit screen",
-		muteAudio: "Mute",
-		unmuteAudio: "Unmute",
-		playPrevious: "Previous",
-		rewind10: "Rewind 10s",
-		forward10: "Forward 10s",
-		channelVideosTitle: "Channel videos",
-		viewChannel: "View channel",
-		backToHomeFeed: "Back to Home",
-		randomDiscoveryTag: "Fresh topics",
-		libraryTitle: "Your Library",
-		voiceSearch: "Voice search",
-		voiceSearchStop: "Stop listening",
-		voiceListeningKm: "Listening in Khmer...",
-		voiceListeningEn: "Listening in English...",
-		voiceSpeakNow: "Speak now...",
-		voiceSearchUnsupported: "Voice search is not supported on this browser.",
-		voiceSearchDenied: "Please allow microphone access for voice search.",
-		voiceSearchNoSpeech: "No speech detected — please try again.",
-		voiceSearchError: "Voice search failed — please try again.",
-		iosBannerTitle: "Install CamTube App",
-		iosBannerSteps: "Tap Share → \"Add to Home Screen\"",
-		dismissBanner: "Dismiss banner",
-		volume: "Volume",
-		goHome: "Home",
-		closeToHome: "Close to Home",
-		zoomOriginal: "Original",
-		zoomFill: "Fill",
-		zoomOriginalHud: "Original Aspect Ratio (16:9)",
-		zoomFillHud: "Zoomed to Fill",
-		personalizedFeedTag: "For you",
-		searchFilterAll: "All",
-		searchFilterVideos: "Videos",
-		searchFilterShorts: "Shorts",
-		subscribersSuffix: "subscribers",
-		loadingMoreShorts: "Loading more Shorts...",
-		refreshShorts: "Refresh Shorts",
-		loadingMoreRelated: "Loading more related videos...",
-		loadMoreRelated: "Load more videos"
-	}
-};
-function t(lang) {
-	return UI_TEXT[lang];
-}
-function formatCompactNumber(num) {
-	if (num >= 1e9) return `${(num / 1e9).toFixed(1)}B`;
-	if (num >= 1e6) return `${(num / 1e6).toFixed(1)}M`;
-	if (num >= 1e3) return `${(num / 1e3).toFixed(1)}K`;
-	return String(num);
-}
-function formatTimeAgo(isoDate, lang) {
-	const ts = Date.parse(isoDate);
-	if (Number.isNaN(ts)) return lang === "km" ? "ថ្មីៗនេះ" : "Recently";
-	const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1e3));
-	if (diffSec < 60) return lang === "km" ? "អម្បាញ់មិញ" : "Just now";
-	const mins = Math.floor(diffSec / 60);
-	if (mins < 60) return lang === "km" ? `${mins} នាទីមុន` : `${mins}m ago`;
-	const hours = Math.floor(mins / 60);
-	if (hours < 24) return lang === "km" ? `${hours} ម៉ោងមុន` : `${hours}h ago`;
-	const days = Math.floor(hours / 24);
-	if (days < 7) return lang === "km" ? `${days} ថ្ងៃមុន` : `${days}d ago`;
-	const weeks = Math.floor(days / 7);
-	if (weeks < 5) return lang === "km" ? `${weeks} សប្តាហ៍មុន` : `${weeks}w ago`;
-	const months = Math.floor(days / 30);
-	if (months < 12) return lang === "km" ? `${months} ខែមុន` : `${months}mo ago`;
-	const years = Math.floor(days / 365);
-	return lang === "km" ? `${years} ឆ្នាំមុន` : `${years}y ago`;
-}
-// node_modules/react/cjs/react-jsx-runtime.production.js
-/**
-* @license React
-* react-jsx-runtime.production.js
-*
-* Copyright (c) Meta Platforms, Inc. and affiliates.
-*
-* This source code is licensed under the MIT license found in the
-* LICENSE file in the root directory of this source tree.
-*/
-var require_react_jsx_runtime_production = /* @__PURE__ */ __commonJSMin(((exports) => {
-	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element");
-	var REACT_FRAGMENT_TYPE = Symbol.for("react.fragment");
-	function jsxProd(type, config, maybeKey) {
-		var key = null;
-		void 0 !== maybeKey && (key = "" + maybeKey);
-		void 0 !== config.key && (key = "" + config.key);
-		if ("key" in config) {
-			maybeKey = {};
-			for (var propName in config) "key" !== propName && (maybeKey[propName] = config[propName]);
-		} else maybeKey = config;
-		config = maybeKey.ref;
-		return {
-			$$typeof: REACT_ELEMENT_TYPE,
-			type,
-			key,
-			ref: void 0 !== config ? config : null,
-			props: maybeKey
-		};
-	}
-	exports.Fragment = REACT_FRAGMENT_TYPE;
-	exports.jsx = jsxProd;
-	exports.jsxs = jsxProd;
-}));
-// src/components/DownloadApkButton.tsx
-var import_jsx_runtime = (/* @__PURE__ */ __commonJSMin(((exports, module) => {
-	module.exports = require_react_jsx_runtime_production();
-})))();
-var GITHUB_REPO_STORAGE_KEY = "camtube_github_repo";
-var LEGACY_GITHUB_REPO_STORAGE_KEY = "khmtube_github_repo";
-var REPO_SLUG_REGEX = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
-function parseGitHubRepoSlug(input) {
-	const trimmed = input.trim().replace(/\/+$/, "").replace(/\.git$/i, "");
-	if (!trimmed) return null;
-	if (REPO_SLUG_REGEX.test(trimmed)) return trimmed;
-	try {
-		const parsed = new URL(trimmed);
-		if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-		if (parsed.hostname !== "github.com" && parsed.hostname !== "www.github.com") return null;
-		const parts = parsed.pathname.split("/").filter(Boolean);
-		if (parts.length >= 2) {
-			const candidate = `${parts[0]}/${parts[1]}`;
-			if (REPO_SLUG_REGEX.test(candidate)) return candidate;
-		}
-	} catch {
-		return null;
-	}
-	return null;
-}
-var DEFAULT_GITHUB_REPO = "mrryoutchengdev/camtubeapp";
-function getConfiguredGitHubRepo() {
-	const envRepo = parseGitHubRepoSlug("mrryoutchengdev/camtubeapp");
-	if (envRepo) return envRepo;
-	try {
-		const stored = window.localStorage.getItem(GITHUB_REPO_STORAGE_KEY) || window.localStorage.getItem(LEGACY_GITHUB_REPO_STORAGE_KEY);
-		const parsedStored = stored ? parseGitHubRepoSlug(stored) : null;
-		if (parsedStored) return parsedStored;
-	} catch {}
-	return DEFAULT_GITHUB_REPO;
-}
-function saveConfiguredGitHubRepo(slug) {
-	try {
-		if (slug) window.localStorage.setItem(GITHUB_REPO_STORAGE_KEY, slug);
-		else window.localStorage.removeItem(GITHUB_REPO_STORAGE_KEY);
-		window.dispatchEvent(new Event("camtube-github-repo-updated"));
-	} catch {}
-}
-function buildLatestApkUrl(repoSlug) {
-	const [owner, repo] = repoSlug.split("/");
-	return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest/download/camtube-debug.apk`;
-}
-function buildLatestReleasePageUrl(repoSlug) {
-	const [owner, repo] = repoSlug.split("/");
-	return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`;
-}
-var DownloadApkButton = ({ lang, variant = "outline", showConfigureAction = false }) => {
-	const copy = t(lang);
-	const [repoSlug, setRepoSlug] = (0, import_react.useState)(() => getConfiguredGitHubRepo());
-	const [modalOpen, setModalOpen] = (0, import_react.useState)(false);
-	const [inputValue, setInputValue] = (0, import_react.useState)(() => getConfiguredGitHubRepo() ?? "");
-	const [error, setError] = (0, import_react.useState)("");
-	(0, import_react.useEffect)(() => {
-		const syncRepo = () => {
-			const next = getConfiguredGitHubRepo();
-			setRepoSlug(next);
-			setInputValue(next ?? "");
-		};
-		window.addEventListener("camtube-github-repo-updated", syncRepo);
-		window.addEventListener("storage", syncRepo);
-		return () => {
-			window.removeEventListener("camtube-github-repo-updated", syncRepo);
-			window.removeEventListener("storage", syncRepo);
-		};
-	}, []);
-	const handleSaveRepo = (e) => {
-		e.preventDefault();
-		const parsed = parseGitHubRepoSlug(inputValue);
-		if (!parsed) {
-			setError(copy.apkRepoInvalidError);
-			return;
-		}
-		setError("");
-		saveConfiguredGitHubRepo(parsed);
-		setRepoSlug(parsed);
-	};
-	const buttonClasses = variant === "primary" ? "inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 rounded-lg bg-red-600 text-white text-xs sm:text-sm font-medium hover:bg-red-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer" : variant === "sidebar" ? "w-full inline-flex items-center justify-center gap-2 min-h-[40px] px-3 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:bg-slate-800 dark:hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer" : "inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131924] text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer";
-	const latestApkUrl = repoSlug ? buildLatestApkUrl(repoSlug) : null;
-	const latestReleaseUrl = repoSlug ? buildLatestReleasePageUrl(repoSlug) : null;
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: variant === "sidebar" ? "w-full" : "inline-flex items-center gap-1.5",
-		children: [latestApkUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
-			href: latestApkUrl,
-			target: "_blank",
-			rel: "noopener noreferrer",
-			className: buttonClasses,
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.downloadAndroidApk })]
-		}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-			type: "button",
-			onClick: () => {
-				setError("");
-				setModalOpen(true);
-			},
-			className: buttonClasses,
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.downloadAndroidApk })]
-		}), showConfigureAction && repoSlug && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-			type: "button",
-			onClick: () => {
-				setError("");
-				setInputValue(repoSlug);
-				setModalOpen(true);
-			},
-			"aria-label": copy.configureGithubRepo,
-			title: copy.configureGithubRepo,
-			className: "min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131924] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0",
-			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Settings2, { className: "w-4 h-4" })
-		})]
-	}), modalOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-		role: "dialog",
-		"aria-modal": "true",
-		"aria-labelledby": "apk-download-modal-title",
-		className: "fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4",
-		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131924] p-6 shadow-2xl space-y-4",
-			children: [
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-start justify-between gap-3",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-						id: "apk-download-modal-title",
-						className: "text-base font-semibold text-slate-900 dark:text-slate-100",
-						children: copy.downloadAndroidApk
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed",
-						children: copy.apkModalSubtitle
-					})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: () => setModalOpen(false),
-						"aria-label": "Close",
-						className: "min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0",
-						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-4 h-4" })
-					})]
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-					onSubmit: handleSaveRepo,
-					className: "space-y-3",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
-							htmlFor: "github-repo-input",
-							className: "block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5",
-							children: copy.githubRepoLabel
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							id: "github-repo-input",
-							type: "text",
-							value: inputValue,
-							onChange: (e) => {
-								setInputValue(e.target.value);
-								setError("");
-							},
-							placeholder: "username/camtube",
-							className: "w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] text-sm text-slate-900 dark:text-slate-100 font-mono-tabular focus:outline-none focus:border-red-500"
-						}),
-						error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "mt-1.5 text-xs font-medium text-red-600 dark:text-red-400",
-							children: error
-						})
-					] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center justify-end gap-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							onClick: () => setModalOpen(false),
-							className: "min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer",
-							children: copy.cancel
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "submit",
-							className: "min-h-[40px] px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:bg-slate-800 dark:hover:bg-white transition-colors cursor-pointer",
-							children: copy.save
-						})]
-					})]
-				}),
-				latestApkUrl && latestReleaseUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
-						href: latestApkUrl,
-						target: "_blank",
-						rel: "noopener noreferrer",
-						className: "w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-red-600 text-white text-sm font-medium hover:bg-red-700 transition-colors",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.downloadLatestApkFile })]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
-						href: latestReleaseUrl,
-						target: "_blank",
-						rel: "noopener noreferrer",
-						className: "w-full inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.viewAllReleases }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ExternalLink, { className: "w-3.5 h-3.5" })]
-					})]
-				})
-			]
-		})
-	})] });
-};
-// src/hooks/useOnlineStatus.ts
-function useOnlineStatus() {
-	const [isOnline, setIsOnline] = (0, import_react.useState)(typeof navigator !== "undefined" ? navigator.onLine : true);
-	(0, import_react.useEffect)(() => {
-		const handleOnline = () => setIsOnline(true);
-		const handleOffline = () => setIsOnline(false);
-		window.addEventListener("online", handleOnline);
-		window.addEventListener("offline", handleOffline);
-		return () => {
-			window.removeEventListener("online", handleOnline);
-			window.removeEventListener("offline", handleOffline);
-		};
-	}, []);
-	return isOnline;
-}
 // node_modules/@capacitor/core/dist/index.js
 /*! Capacitor: https://capacitorjs.com/ - MIT License */
 var ExceptionCode;
@@ -13797,66 +13404,6 @@ function isNativeOrWebViewEnvironment() {
 	const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
 	if (/\bwv\b/i.test(ua) || /; wv\)/i.test(ua)) return true;
 	return false;
-}
-// src/hooks/usePWAInstall.ts
-function detectIOSDevice() {
-	if (typeof window === "undefined" || typeof navigator === "undefined") return false;
-	const ua = navigator.userAgent || "";
-	const isClassicIOS = /iPhone|iPad|iPod/i.test(ua);
-	const isIPadOSDesktopUA = /Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === "number" && navigator.maxTouchPoints > 1;
-	return isClassicIOS || isIPadOSDesktopUA;
-}
-function detectIOSSafari() {
-	if (!detectIOSDevice()) return false;
-	if (isNativeOrWebViewEnvironment()) return false;
-	const ua = navigator.userAgent || "";
-	return /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/i.test(ua);
-}
-function usePWAInstall() {
-	const [deferredPrompt, setDeferredPrompt] = (0, import_react.useState)(null);
-	const [isInstalled, setIsInstalled] = (0, import_react.useState)(false);
-	const [isIOS, setIsIOS] = (0, import_react.useState)(false);
-	const [isIOSSafari, setIsIOSSafari] = (0, import_react.useState)(false);
-	(0, import_react.useEffect)(() => {
-		const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-		const isNative = isNativeOrWebViewEnvironment();
-		setIsInstalled(isStandalone || isNative);
-		setIsIOS(detectIOSDevice());
-		setIsIOSSafari(detectIOSSafari() && !isStandalone && !isNative);
-		const handleBeforeInstallPrompt = (e) => {
-			e.preventDefault();
-			setDeferredPrompt(e);
-		};
-		const handleAppInstalled = () => {
-			setIsInstalled(true);
-			setIsIOSSafari(false);
-			setDeferredPrompt(null);
-		};
-		window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
-		window.addEventListener("appinstalled", handleAppInstalled);
-		return () => {
-			window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
-			window.removeEventListener("appinstalled", handleAppInstalled);
-		};
-	}, []);
-	const install = async () => {
-		if (!deferredPrompt) return false;
-		await deferredPrompt.prompt();
-		const { outcome } = await deferredPrompt.userChoice;
-		if (outcome === "accepted") {
-			setIsInstalled(true);
-			setDeferredPrompt(null);
-			return true;
-		}
-		return false;
-	};
-	return {
-		isInstallable: Boolean(deferredPrompt),
-		isInstalled,
-		isIOS,
-		isIOSSafari,
-		install
-	};
 }
 // node_modules/@firebase/util/dist/postinstall.mjs
 /**
@@ -50037,473 +49584,6 @@ function startOfflineQueueAutoSync(onSynced) {
 		autoSyncStarted = false;
 	};
 }
-// src/components/PWAInstallButton.tsx
-var PWAInstallButton = ({ lang, alwaysShowGuide = false }) => {
-	const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-	const [showGuideModal, setShowGuideModal] = (0, import_react.useState)(false);
-	const copy = t(lang);
-	if (isInstalled) return null;
-	if (isInstallable) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-		type: "button",
-		onClick: () => void install(),
-		className: "inline-flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-lg bg-[#0F0F0F] dark:bg-[#F1F1F1] text-white dark:text-[#0F0F0F] text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.installApp })]
-	});
-	if (isIOS || alwaysShowGuide) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-		type: "button",
-		onClick: () => setShowGuideModal(true),
-		className: "inline-flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-lg border border-[#D9D9D9] dark:border-[#3F3F3F] text-[#0F0F0F] dark:text-[#F1F1F1] text-xs font-medium hover:bg-[#E5E5E5] dark:hover:bg-[#272727] transition-colors whitespace-nowrap shrink-0 cursor-pointer",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smartphone, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isIOS ? copy.installIOS : copy.installApp })]
-	}), showGuideModal && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-		className: "fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4",
-		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "w-full max-w-md rounded-2xl border border-[#E5E5E5] dark:border-[#3F3F3F] bg-white dark:bg-[#212121] p-6",
-			children: [
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center justify-between gap-4",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-						className: "text-base font-semibold text-[#0F0F0F] dark:text-[#F1F1F1]",
-						children: lang === "km" ? "ដំឡើង CamTube លើទូរស័ព្ទ និងកុំព្យូទ័រ" : "Install CamTube on Mobile & Desktop"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: () => setShowGuideModal(false),
-						"aria-label": "Close",
-						className: "min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#606060] dark:text-[#AAAAAA] hover:bg-[#F2F2F2] dark:hover:bg-[#3F3F3F] cursor-pointer",
-						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-4 h-4" })
-					})]
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "mt-4 space-y-3 text-sm text-[#606060] dark:text-[#CCCCCC] leading-relaxed",
-					children: isIOS ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "១. ចុចប៊ូតុង Share នៅខាងក្រោមកម្មវិធី Safari។" : "1. Tap the Share button in the Safari toolbar." }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "២. រំកិលចុះក្រោម រួចចុច \"Add to Home Screen\" ដើម្បីដំឡើងជាកម្មវិធីពេញអេក្រង់។" : "2. Scroll down and tap \"Add to Home Screen\" to launch CamTube in standalone mode." })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "• លើ Chrome / Edge (កុំព្យូទ័រ ឬ Android)៖ ចុចរូបតំណាង Install នៅលើរបារអាសយដ្ឋាន ឬម៉ឺនុយ \"Install app\"។" : "• On Chrome / Edge (Desktop or Android): Click the Install icon in the address bar or choose \"Install app\" from the browser menu." }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "• លើ iPhone / iPad (Safari)៖ ចុច Share → Add to Home Screen។" : "• On iPhone / iPad (Safari): Tap Share → Add to Home Screen." })] })
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "button",
-					onClick: () => setShowGuideModal(false),
-					className: "mt-5 w-full min-h-[44px] rounded-xl bg-[#0F0F0F] dark:bg-[#F1F1F1] text-white dark:text-[#0F0F0F] text-sm font-medium hover:opacity-90 transition-opacity cursor-pointer",
-					children: lang === "km" ? "យល់ព្រម" : "Got it"
-				})
-			]
-		})
-	})] });
-	return null;
-};
-var OfflineIndicator = ({ lang, onSyncComplete }) => {
-	const isOnline = useOnlineStatus();
-	const [queue, setQueue] = (0, import_react.useState)(() => getOfflineQueueSnapshot());
-	const copy = t(lang);
-	(0, import_react.useEffect)(() => {
-		return subscribeOfflineQueue(setQueue);
-	}, []);
-	if (isOnline && queue.pendingCount === 0 && !queue.isSyncing) return null;
-	const handleManualSync = async () => {
-		const result = await flushOfflineQueue();
-		if (result.syncedCount > 0 && onSyncComplete) onSyncComplete(result.syncedCount);
-	};
-	if (isOnline && queue.isSyncing) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		role: "status",
-		className: "fixed bottom-20 lg:bottom-5 left-4 z-50 flex items-center gap-2 rounded-xl bg-[#212121] dark:bg-[#F1F1F1] px-3.5 py-2 text-xs font-medium text-white dark:text-[#0F0F0F] shadow-lg",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "w-4 h-4 shrink-0 animate-spin text-[#FF0000]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-			copy.offlineSyncing,
-			" (",
-			queue.pendingCount,
-			")"
-		] })]
-	});
-	if (isOnline && queue.pendingCount > 0) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		role: "status",
-		className: "fixed bottom-20 lg:bottom-5 left-4 z-50 flex items-center gap-2.5 rounded-xl bg-[#212121] dark:bg-[#272727] border border-white/10 px-3.5 py-2 text-xs font-medium text-white shadow-lg",
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "w-4 h-4 shrink-0 text-amber-400" }),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-				queue.pendingCount,
-				" ",
-				copy.offlineQueuedCount
-			] }),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-				type: "button",
-				onClick: () => void handleManualSync(),
-				className: "ml-1 px-2.5 py-1 rounded-full bg-[#FF0000] hover:bg-[#CC0000] text-white text-[11px] font-semibold transition-colors cursor-pointer",
-				children: copy.offlineSyncNow
-			})
-		]
-	});
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		role: "status",
-		className: "fixed bottom-20 lg:bottom-5 left-4 z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-medium text-white shadow-lg",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(WifiOff, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [copy.offlineNotice, queue.pendingCount > 0 ? ` (${queue.pendingCount} ${copy.offlineQueuedCount})` : ""] })]
-	});
-};
-// src/components/VideoThumbnail.tsx
-var VideoThumbnail = import_react.memo(({ src, alt, duration, className = "" }) => {
-	const [failed, setFailed] = (0, import_react.useState)(false);
-	const isLive = duration?.trim().toUpperCase() === "LIVE";
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: `relative overflow-hidden bg-[#212121] ${className}`,
-		children: [!failed && src ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-			src,
-			alt,
-			loading: "lazy",
-			decoding: "async",
-			referrerPolicy: "no-referrer",
-			onError: () => setFailed(true),
-			className: "w-full h-full object-cover transition-transform duration-200 will-change-transform group-hover:scale-[1.02]"
-		}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "w-full h-full flex flex-col items-center justify-center bg-[#181818] p-4 text-center",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "w-11 h-11 rounded-full bg-[#FF0000] text-white flex items-center justify-center",
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-5 h-5 fill-current ml-0.5" })
-			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-				className: "mt-2 text-xs text-[#AAAAAA] line-clamp-2 max-w-[180px]",
-				children: alt
-			})]
-		}), duration && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-			className: `absolute bottom-2 right-2 px-1.5 py-0.5 rounded text-[11px] font-medium inline-flex items-center gap-1 ${isLive ? "bg-[#FF0000] text-white font-semibold tracking-wide" : "bg-black/85 text-white font-mono-tabular"}`,
-			children: [isLive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Radio, { className: "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: duration })]
-		})]
-	});
-});
-VideoThumbnail.displayName = "VideoThumbnail";
-// src/components/LibraryView.tsx
-var LibraryView = ({ lang, darkMode, autoPlay, backgroundPlay, watchHistory, watchLater, interactions, knownVideos, onWatchVideo, onRemoveHistoryItem, onClearHistory, onRemoveWatchLater, onToggleAutoPlay, onToggleBackgroundPlay, onToggleDarkMode, onToggleLanguage }) => {
-	const copy = t(lang);
-	const likedVideos = Object.values(interactions).filter((item) => item.rating === "like").map((rec) => {
-		const matched = knownVideos.find((v) => v.id === rec.videoId);
-		if (matched) return matched;
-		const matchedHistory = watchHistory.find((h) => h.videoId === rec.videoId);
-		const matchedWL = watchLater.find((w) => w.videoId === rec.videoId);
-		return {
-			id: rec.videoId,
-			title: rec.videoTitle || matchedHistory?.title || matchedWL?.title || "Video",
-			titleKm: rec.videoTitle || matchedHistory?.title || matchedWL?.title || "Video",
-			description: "",
-			descriptionKm: "",
-			channelId: rec.channelId || matchedHistory?.channelId || "UC_unknown",
-			channelTitle: matchedHistory?.channelTitle || matchedWL?.channelTitle || "CamTube",
-			channelAvatarUrl: `https://i.ytimg.com/vi/${rec.videoId}/default.jpg`,
-			uploadsPlaylistId: rec.channelId?.startsWith("UC") ? `UU${rec.channelId.slice(2)}` : rec.channelId || "",
-			subscriberCount: "",
-			thumbnailUrl: matchedHistory?.thumbnailUrl || matchedWL?.thumbnailUrl || `https://i.ytimg.com/vi/${rec.videoId}/hqdefault.jpg`,
-			publishedAt: (/* @__PURE__ */ new Date()).toISOString(),
-			duration: matchedHistory?.duration || matchedWL?.duration || "",
-			viewCount: 0,
-			likeCount: 1,
-			category: "music",
-			madeForKids: false,
-			tags: []
-		};
-	});
-	const toPlayableVideo = (item) => {
-		const matched = knownVideos.find((v) => v.id === item.videoId);
-		if (matched) return matched;
-		return {
-			id: item.videoId,
-			title: item.title,
-			titleKm: item.title,
-			description: "",
-			descriptionKm: "",
-			channelId: item.channelId,
-			channelTitle: item.channelTitle,
-			channelAvatarUrl: item.thumbnailUrl,
-			uploadsPlaylistId: item.channelId.startsWith("UC") ? `UU${item.channelId.slice(2)}` : item.channelId,
-			subscriberCount: "",
-			thumbnailUrl: item.thumbnailUrl,
-			publishedAt: item.timestamp,
-			duration: item.duration,
-			viewCount: 0,
-			likeCount: 0,
-			category: "music",
-			madeForKids: false,
-			tags: []
-		};
-	};
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "max-w-5xl mx-auto px-4 sm:px-6 py-5 pb-10 space-y-7",
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "space-y-3",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center justify-between gap-3",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center gap-2.5",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(History, { className: "w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" }),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-								className: "text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
-								children: copy.watchHistoryTitle
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums",
-								children: watchHistory.length
-							})
-						]
-					}), watchHistory.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-						type: "button",
-						onClick: onClearHistory,
-						className: "inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full bg-[#F2F2F2] dark:bg-[#272727] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F] text-xs font-medium text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.clearHistory })]
-					})]
-				}), watchHistory.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-					className: "rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]",
-					children: copy.emptyHistory
-				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "flex gap-3.5 overflow-x-auto no-scrollbar pb-2",
-					children: watchHistory.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "relative w-44 sm:w-52 shrink-0 group",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "button",
-							onClick: () => onWatchVideo(toPlayableVideo({
-								videoId: item.videoId,
-								title: item.title,
-								channelId: item.channelId,
-								channelTitle: item.channelTitle,
-								thumbnailUrl: item.thumbnailUrl,
-								duration: item.duration,
-								timestamp: item.watchedAt
-							})),
-							className: "w-full text-left cursor-pointer",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoThumbnail, {
-									src: item.thumbnailUrl,
-									alt: item.title,
-									duration: item.duration,
-									className: "w-full aspect-video rounded-xl"
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: "mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug",
-									children: item.title
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: "mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate",
-									children: item.channelTitle
-								})
-							]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							"aria-label": "Remove",
-							onClick: () => onRemoveHistoryItem(item.videoId),
-							className: "absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/75 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-3.5 h-3.5" })
-						})]
-					}, item.id))
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "space-y-3",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center gap-2.5",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" }),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-							className: "text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
-							children: copy.watchLaterTitle
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums",
-							children: watchLater.length
-						})
-					]
-				}), watchLater.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-					className: "rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]",
-					children: copy.emptyWatchLater
-				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "flex gap-3.5 overflow-x-auto no-scrollbar pb-2",
-					children: watchLater.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "relative w-44 sm:w-52 shrink-0 group",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "button",
-							onClick: () => onWatchVideo(toPlayableVideo({
-								videoId: item.videoId,
-								title: item.title,
-								channelId: item.channelId,
-								channelTitle: item.channelTitle,
-								thumbnailUrl: item.thumbnailUrl,
-								duration: item.duration,
-								timestamp: item.addedAt
-							})),
-							className: "w-full text-left cursor-pointer",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoThumbnail, {
-									src: item.thumbnailUrl,
-									alt: item.title,
-									duration: item.duration,
-									className: "w-full aspect-video rounded-xl"
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: "mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug",
-									children: item.title
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: "mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate",
-									children: item.channelTitle
-								})
-							]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							"aria-label": copy.removeWatchLater,
-							onClick: () => onRemoveWatchLater(item.videoId),
-							className: "absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/75 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-3.5 h-3.5" })
-						})]
-					}, item.id))
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "space-y-3",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center gap-2.5",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ThumbsUp, { className: "w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" }),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-							className: "text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
-							children: copy.likedVideosTitle
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums",
-							children: likedVideos.length
-						})
-					]
-				}), likedVideos.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-					className: "rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]",
-					children: copy.emptyLikedVideos
-				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "flex gap-3.5 overflow-x-auto no-scrollbar pb-2",
-					children: likedVideos.map((video) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-						type: "button",
-						onClick: () => onWatchVideo(video),
-						className: "w-44 sm:w-52 shrink-0 text-left group cursor-pointer",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoThumbnail, {
-								src: video.thumbnailUrl,
-								alt: lang === "km" && video.titleKm ? video.titleKm : video.title,
-								duration: video.duration,
-								className: "w-full aspect-video rounded-xl"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug",
-								children: lang === "km" && video.titleKm ? video.titleKm : video.title
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate",
-								children: video.channelTitle
-							})
-						]
-					}, video.id))
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "grid grid-cols-1 md:grid-cols-2 gap-5 pt-2",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-					className: "rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] p-5 space-y-4",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center gap-2.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Settings, { className: "w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-							className: "text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
-							children: copy.settingsTitle
-						})]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "divide-y divide-[#E5E5E5] dark:divide-[#272727]",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								role: "switch",
-								"aria-checked": autoPlay,
-								onClick: onToggleAutoPlay,
-								className: "w-full min-h-[48px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "inline-flex items-center gap-3 text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1]",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CirclePlay, { className: "w-4 h-4 text-[#606060] dark:text-[#AAAAAA]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.autoPlay })]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "inline-flex items-center gap-2",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "text-xs text-[#606060] dark:text-[#AAAAAA]",
-										children: autoPlay ? copy.autoPlayOn : copy.autoPlayOff
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										"aria-hidden": "true",
-										className: `relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${autoPlay ? "bg-[#FF0000]" : "bg-[#CCCCCC] dark:bg-[#3F3F3F]"}`,
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${autoPlay ? "translate-x-4.5" : "translate-x-1"}` })
-									})]
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								role: "switch",
-								"aria-checked": backgroundPlay,
-								onClick: onToggleBackgroundPlay,
-								className: "w-full min-h-[48px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "inline-flex items-center gap-3 text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1]",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Headphones, { className: "w-4 h-4 text-[#606060] dark:text-[#AAAAAA]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.backgroundPlay })]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "inline-flex items-center gap-2",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "text-xs text-[#606060] dark:text-[#AAAAAA]",
-										children: backgroundPlay ? copy.autoPlayOn : copy.autoPlayOff
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										"aria-hidden": "true",
-										className: `relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${backgroundPlay ? "bg-[#FF0000]" : "bg-[#CCCCCC] dark:bg-[#3F3F3F]"}`,
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${backgroundPlay ? "translate-x-4.5" : "translate-x-1"}` })
-									})]
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								role: "switch",
-								"aria-checked": darkMode,
-								onClick: onToggleDarkMode,
-								className: "w-full min-h-[48px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "inline-flex items-center gap-3 text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1]",
-									children: [darkMode ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Moon, { className: "w-4 h-4 text-[#AAAAAA]" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sun, { className: "w-4 h-4 text-[#606060]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.darkModeLabel })]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									"aria-hidden": "true",
-									className: `relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${darkMode ? "bg-[#FF0000]" : "bg-[#CCCCCC] dark:bg-[#3F3F3F]"}`,
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${darkMode ? "translate-x-4.5" : "translate-x-1"}` })
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: onToggleLanguage,
-								className: "w-full min-h-[48px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "inline-flex items-center gap-3 text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1]",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Globe, { className: "w-4 h-4 text-[#606060] dark:text-[#AAAAAA]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.languageLabel })]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "px-3 py-1 rounded-full bg-white dark:bg-[#272727] text-xs font-semibold text-[#0F0F0F] dark:text-[#F1F1F1]",
-									children: lang === "km" ? "ភាសាខ្មែរ (KM)" : "English (EN)"
-								})]
-							})
-						]
-					})]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-					className: "rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] p-5 flex flex-col justify-between gap-4",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "space-y-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center gap-2.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smartphone, { className: "w-5 h-5 text-[#FF0000]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-								className: "text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
-								children: copy.installAndDownloadTitle
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA] leading-relaxed",
-							children: lang === "km" ? "ដំឡើង CamTube ជាកម្មវិធីលើទូរស័ព្ទ iOS / Android (PWA) ឬទាញយកឯកសារ Android APK ចុងក្រោយពី GitHub Releases។" : "Install CamTube directly on Android, iOS, or Desktop as a PWA, or download the latest Android APK built by GitHub Actions."
-						})]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-wrap items-center gap-2.5 pt-1",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DownloadApkButton, {
-							lang,
-							variant: "primary",
-							showConfigureAction: true
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PWAInstallButton, {
-							lang,
-							alwaysShowGuide: true
-						})]
-					})]
-				})]
-			})
-		]
-	});
-};
 // src/server/catalog.ts
 var VERIFIED_YOUTUBE_CATALOG = [
 	{
@@ -51383,11 +50463,12 @@ var DEFAULT_CLIENT_KEYWORDS = [
 ];
 var CATEGORY_FALLBACK_QUERIES = {
 	all: "ចម្រៀងខ្មែរថ្មីៗ ២០២៦ Khmer new song",
-	khmer_songs: "ចម្រៀងខ្មែរថ្មីៗ ២០២៦ Khmer new song Official MV",
+	khmer_songs: "ចម្រៀងខ្មែរថ្មីៗ ពិរោះៗ ល្បីៗ Khmer popular song Official MV",
+	karaoke: "ខារ៉ាអូខេ ចម្រៀងខ្មែរ ភ្លេងសុទ្ធ Khmer Karaoke popular",
 	music: "New official music video MV 2026",
 	sports: "គុនខ្មែរ Kun Khmer football highlights 2026",
-	movies: "Official movie trailer 2026 full recap",
-	cartoons: "តុក្កតា និយាយខ្មែរ cartoon animation episodes",
+	movies: "ភាពយន្ត និយាយខ្មែរ រឿងកុនខ្មែរ សម្រាយរឿង full movie",
+	cartoons: "តុក្កតា និយាយខ្មែរ cartoon animation full episodes",
 	news: "ព័ត៌មានកម្ពុជាថ្មីៗ Cambodia news today",
 	gaming: "Gaming trailer gameplay 2026",
 	comedy: "កំប្លែងខ្មែរ Khmer comedy show 2026",
@@ -51397,6 +50478,58 @@ var CATEGORY_FALLBACK_QUERIES = {
 	education: "Web development coding tutorial Khmer",
 	kids: "Kids learning songs cartoon animation"
 };
+var CATEGORY_STRICT_FALLBACK_POOLS = {
+	khmer_songs: [
+		"ចម្រៀងខ្មែរថ្មីៗ ពិរោះៗ ២០២៦ Official MV",
+		"VannDa វណ្ណដា Hang Meas RHM Khmer song Official MV",
+		"ចម្រៀងខ្មែរល្បីៗ ពេញនិយម Preap Sovath Meas Soksophea",
+		"ចម្រៀងរាំវង់ កន្ទ្រឹម រាំក្បាច់ ខ្មែរ ពេញនិយម"
+	],
+	karaoke: [
+		"ខារ៉ាអូខេ ចម្រៀងខ្មែរ ភ្លេងសុទ្ធ Khmer Karaoke",
+		"ភ្លេងសុទ្ធ ខារ៉ាអូខេ ពិរោះៗ ពេញនិយម Khmer Karaoke",
+		"Khmer Karaoke រាំវង់ ភ្លេងសុទ្ធ សម្លេងច្បាស់",
+		"ចម្រៀងខារ៉ាអូខេខ្មែរ ថ្មីៗ Pleng Sot Karaoke"
+	],
+	cartoons: [
+		"តុក្កតា និយាយខ្មែរ full episode",
+		"រឿងតុក្កតា និយាយខ្មែរ ពេញរឿង cartoon Khmer",
+		"Tom and Jerry Doraemon Oggy cartoon full episode",
+		"Cartoon animation episodes kids 3D full"
+	],
+	movies: [
+		"រឿងកុនខ្មែរ ភាពយន្ត និយាយខ្មែរ ពេញរឿង full movie",
+		"សម្រាយរឿង ភាពយន្តល្បីៗ Khmer movie recap",
+		"រឿងភាគខ្មែរ និយាយខ្មែរ ភាពយន្តថ្មីៗ Khmer dubbed movie",
+		"Official movie trailer 2026 action film cinema"
+	]
+};
+function filterClientVideosForCategory(items, category) {
+	if (category === "all" || items.length === 0) return items;
+	const KARAOKE_RE = /(karaoke|ខារ៉ាអូខេ|ភ្លេងសុទ្ធ|pleng\s*sot|instrumental|sing\s*along|backing\s*track|ការ៉ាអូខេ|ភ្លេង\s*សុទ្ធ)/i;
+	const CARTOON_RE = /(cartoon|តុក្កតា|animation|animated|anime|tom\s*(and|&)\s*jerry|doraemon|oggy|disney|pixar|peppa|និទានរឿង)/i;
+	const MOVIE_RE = /(movie|film|cinema|trailer|ភាពយន្ត|រឿងកុន|រឿងភាគ|សម្រាយរឿង|ពេញរឿង|និយាយខ្មែរ|dubbed|recap|drama)/i;
+	const NEWS_RE = /(fresh\s*news|voa\s*khmer|bbc\s*news|breaking\s*news|ព័ត៌មាន)/i;
+	const textOf = (v) => `${v.title} ${v.titleKm} ${v.channelTitle} ${v.description}`.toLowerCase();
+	let filtered = items;
+	if (category === "karaoke") {
+		const strict = items.filter((v) => KARAOKE_RE.test(textOf(v)) && !CARTOON_RE.test(textOf(v)) && !NEWS_RE.test(textOf(v)));
+		filtered = strict.length >= 4 ? strict : items.filter((v) => !CARTOON_RE.test(textOf(v)) && !NEWS_RE.test(textOf(v)));
+	} else if (category === "khmer_songs") {
+		const strict = items.filter((v) => !KARAOKE_RE.test(textOf(v)) && !CARTOON_RE.test(textOf(v)) && !NEWS_RE.test(textOf(v)) && !/(សម្រាយរឿង|full\s*movie|official\s*trailer|ភាពយន្ត|រឿងភាគ)/i.test(textOf(v)));
+		filtered = strict.length >= 4 ? strict : items.filter((v) => !CARTOON_RE.test(textOf(v)) && !NEWS_RE.test(textOf(v)));
+	} else if (category === "cartoons") {
+		const strict = items.filter((v) => CARTOON_RE.test(textOf(v)) && !KARAOKE_RE.test(textOf(v)) && !NEWS_RE.test(textOf(v)));
+		filtered = strict.length >= 4 ? strict : items.filter((v) => !KARAOKE_RE.test(textOf(v)) && !NEWS_RE.test(textOf(v)));
+	} else if (category === "movies") {
+		const strict = items.filter((v) => MOVIE_RE.test(textOf(v)) && !KARAOKE_RE.test(textOf(v)) && !CARTOON_RE.test(textOf(v)) && !NEWS_RE.test(textOf(v)));
+		filtered = strict.length >= 4 ? strict : items.filter((v) => !KARAOKE_RE.test(textOf(v)) && !CARTOON_RE.test(textOf(v)) && !NEWS_RE.test(textOf(v)));
+	}
+	return filtered.map((v) => ({
+		...v,
+		category
+	}));
+}
 var PUBLIC_YOUTUBE_SEARCH_INSTANCES = [
 	{
 		type: "piped",
@@ -51786,7 +50919,7 @@ async function fetchLiveFallbackVideos(query, category, options) {
 	const trimmedQuery = query.normalize("NFC").trim();
 	const pageMatch = options?.pageToken?.match(/(?:fallback|live)_(\d+)/);
 	const currentPage = pageMatch ? Math.max(1, Number.parseInt(pageMatch[1], 10)) : 1;
-	const usePersonalizedDiscovery = !trimmedQuery && (category === "all" || options?.random || options?.refresh || currentPage > 1);
+	const usePersonalizedDiscovery = !trimmedQuery && category === "all";
 	const keywordPool = getCachedClientKeywords();
 	const cleanInterests = (options?.interests ?? []).map((k) => k.normalize("NFC").trim()).filter(Boolean).slice(0, 2);
 	let pickedKeywords = [];
@@ -51798,18 +50931,20 @@ async function fetchLiveFallbackVideos(query, category, options) {
 		].filter(Boolean);
 		else {
 			const cartoonSeed = "វីដេអូតុក្កតា និយាយខ្មែរ full episode";
-			const discoveryPicks = pickRandomKeywords(keywordPool, 4).filter((kw) => kw.toLowerCase() !== cartoonSeed.toLowerCase() && !cleanInterests.some((i) => i.toLowerCase() === kw.toLowerCase()));
+			const discoveryPicks = pickRandomKeywords(keywordPool, 6).filter((kw) => kw.toLowerCase() !== cartoonSeed.toLowerCase() && !cleanInterests.some((i) => i.toLowerCase() === kw.toLowerCase()));
 			pickedKeywords = [
 				cartoonSeed,
 				...cleanInterests.slice(0, 1),
-				...discoveryPicks.slice(0, 2)
+				...discoveryPicks.slice(0, 4)
 			];
 		}
 	}
+	const strictPool = category !== "all" ? CATEGORY_STRICT_FALLBACK_POOLS[category] : void 0;
 	const searchTerms = trimmedQuery ? currentPage === 1 ? [
 		trimmedQuery,
 		`${trimmedQuery} ថ្មីៗ`,
-		`${trimmedQuery} full`
+		`${trimmedQuery} full`,
+		`${trimmedQuery} official`
 	] : [`${trimmedQuery} ${[
 		"2026",
 		"official",
@@ -51817,9 +50952,24 @@ async function fetchLiveFallbackVideos(query, category, options) {
 		"HD",
 		"live",
 		"playlist"
-	][(currentPage - 2) % 6]}`] : pickedKeywords.length > 0 ? pickedKeywords : [CATEGORY_FALLBACK_QUERIES[category] || "វីដេអូតុក្កតា និយាយខ្មែរ full episode"];
+	][(currentPage - 2) % 6]}`, `${trimmedQuery} ${[
+		"new",
+		"full",
+		"remix",
+		"video",
+		"2025",
+		"best"
+	][(currentPage - 2) % 6]}`] : pickedKeywords.length > 0 ? pickedKeywords : strictPool && strictPool.length > 0 ? [
+		strictPool[(currentPage - 1) * 2 % strictPool.length],
+		strictPool[((currentPage - 1) * 2 + 1) % strictPool.length],
+		...currentPage === 1 ? [strictPool[2 % strictPool.length]] : []
+	] : [
+		CATEGORY_FALLBACK_QUERIES[category] || "វីដេអូតុក្កតា និយាយខ្មែរ full episode",
+		`${CATEGORY_FALLBACK_QUERIES[category] || "Khmer music MV 2026"} full`,
+		`${CATEGORY_FALLBACK_QUERIES[category] || "Cambodia"} 2026`
+	];
 	const [settled, shortsSettled] = await Promise.all([Promise.allSettled(searchTerms.map((term) => queryPublicYouTubeSearch(term, category))), trimmedQuery ? queryPublicYouTubeSearch(`${trimmedQuery} #shorts`, category, "shorts").catch(() => []) : Promise.resolve([])]);
-	const regularItems = [];
+	const regularItemsRaw = [];
 	const detectedShorts = [];
 	const seen = /* @__PURE__ */ new Set();
 	settled.forEach((result) => {
@@ -51830,18 +50980,19 @@ async function fetchLiveFallbackVideos(query, category, options) {
 				...video,
 				isShort: true
 			});
-			else regularItems.push({
+			else regularItemsRaw.push({
 				...video,
 				isShort: false
 			});
 		}
 	});
-	if (options?.refresh || options?.random) for (let i = regularItems.length - 1; i > 0; i--) {
+	const regularItems = !trimmedQuery ? filterClientVideosForCategory(regularItemsRaw, category) : regularItemsRaw;
+	if (category === "all" && (options?.refresh || options?.random)) for (let i = regularItems.length - 1; i > 0; i--) {
 		const j = Math.floor(Math.random() * (i + 1));
 		[regularItems[i], regularItems[j]] = [regularItems[j], regularItems[i]];
 	}
 	if (regularItems.length === 0 && detectedShorts.length === 0) return null;
-	const orderedItems = !trimmedQuery ? [...regularItems].sort((a, b) => {
+	const orderedItems = !trimmedQuery && category === "all" ? [...regularItems].sort((a, b) => {
 		const sa = parseDurationToSeconds(a.duration);
 		return (parseDurationToSeconds(b.duration) >= 180 ? 1 : 0) - (sa >= 180 ? 1 : 0);
 	}) : regularItems;
@@ -51851,7 +51002,7 @@ async function fetchLiveFallbackVideos(query, category, options) {
 	})), ...detectedShorts].filter((v, idx, arr) => arr.findIndex((x) => x.id === v.id) === idx);
 	const hasMoreFallback = currentPage < 100;
 	return {
-		items: orderedItems.slice(0, 60),
+		items: orderedItems.slice(0, 80),
 		shorts: matchedShorts.slice(0, 24),
 		nextPageToken: hasMoreFallback ? `fallback_${currentPage + 1}` : null,
 		hasMore: hasMoreFallback,
@@ -52018,11 +51169,10 @@ async function fetchRelatedVideosPage(options) {
 	const remote = await fetchJsonOrNull(`/api/youtube/related?${params.join("&")}`, { cache: "no-store" });
 	if (remote && Array.isArray(remote.items) && remote.items.length > 0) return remote;
 	const excludeSet = /* @__PURE__ */ new Set([options.video.id, ...options.excludeIds ?? []]);
-	const filtered = (await queryPublicYouTubeSearch(page === 1 ? options.video.title.split(/\s+/).slice(0, 4).join(" ") : CATEGORY_FALLBACK_QUERIES[options.video.category] || "Khmer music MV 2026", options.video.category)).filter((item) => !excludeSet.has(item.id)).slice(0, 12);
 	return {
-		items: filtered,
-		hasMore: filtered.length > 0 && page < 6,
-		nextPage: filtered.length > 0 && page < 6 ? page + 1 : null
+		items: (await queryPublicYouTubeSearch(page === 1 ? options.video.title.split(/\s+/).slice(0, 4).join(" ") : CATEGORY_FALLBACK_QUERIES[options.video.category] || pickRandomKeywords(getCachedClientKeywords(), 1)[0] || "Khmer music MV 2026", options.video.category)).filter((item) => !excludeSet.has(item.id) && isRegularLongFormVideo(item)).slice(0, 20),
+		hasMore: page < 40,
+		nextPage: page < 40 ? page + 1 : null
 	};
 }
 async function searchVideos(query, category, options) {
@@ -52073,14 +51223,56 @@ async function searchVideos(query, category, options) {
 		source: "youtube_auto_feed"
 	};
 }
-async function fetchChannelUploads(channelId) {
-	const remote = await fetchJsonOrNull(`/api/youtube/channel/${encodeURIComponent(channelId)}/uploads?_t=${Date.now()}`, { cache: "no-store" });
-	if (remote && Array.isArray(remote.items) && remote.items.length > 0) return remote;
+async function fetchChannelUploads(channelId, options) {
+	const params = new URLSearchParams({ _t: String(Date.now()) });
+	if (options?.channelTitle) params.set("channelTitle", options.channelTitle);
+	if (options?.pageToken) params.set("pageToken", options.pageToken);
+	if (options?.refresh) params.set("refresh", "1");
+	const remote = await fetchJsonOrNull(`/api/youtube/channel/${encodeURIComponent(channelId)}/uploads?${params.toString()}`, { cache: "no-store" });
+	if (remote && Array.isArray(remote.items)) {
+		const fallbackChannel = {
+			channelId,
+			channelTitle: remote.channel?.channelTitle || remote.items[0]?.channelTitle || options?.channelTitle || "Channel",
+			avatarUrl: remote.channel?.avatarUrl || remote.items[0]?.channelAvatarUrl || "",
+			bannerUrl: remote.channel?.bannerUrl || "",
+			subscriberCount: remote.channel?.subscriberCount || remote.items[0]?.subscriberCount || "",
+			totalVideoCount: Math.max(remote.channel?.totalVideoCount || 0, remote.items.length),
+			description: remote.channel?.description || "",
+			uploadsPlaylistId: remote.channel?.uploadsPlaylistId || (channelId.startsWith("UC") ? `UU${channelId.slice(2)}` : channelId)
+		};
+		return {
+			...remote,
+			channel: fallbackChannel,
+			playlists: Array.isArray(remote.playlists) ? remote.playlists : [],
+			nextPageToken: remote.nextPageToken ?? null,
+			hasMore: Boolean(remote.hasMore && remote.nextPageToken),
+			totalFetched: remote.items.length
+		};
+	}
+	const liveChannelItems = await queryPublicYouTubeSearch(options?.channelTitle || channelId, "all");
 	return {
-		items: await queryPublicYouTubeSearch(channelId, "all"),
+		channel: {
+			channelId,
+			channelTitle: liveChannelItems[0]?.channelTitle || options?.channelTitle || "Channel",
+			avatarUrl: liveChannelItems[0]?.channelAvatarUrl || "",
+			bannerUrl: "",
+			subscriberCount: liveChannelItems[0]?.subscriberCount || "",
+			totalVideoCount: liveChannelItems.length,
+			description: "",
+			uploadsPlaylistId: channelId.startsWith("UC") ? `UU${channelId.slice(2)}` : channelId
+		},
+		items: liveChannelItems,
+		playlists: [],
+		nextPageToken: null,
+		hasMore: false,
+		totalFetched: liveChannelItems.length,
 		cacheHit: false,
 		cacheKey: `live:channel:${channelId}`
 	};
+}
+async function fetchYouTubePlaylistItems(playlistId) {
+	const remote = await fetchJsonOrNull(`/api/youtube/playlist/${encodeURIComponent(playlistId)}/items?_t=${Date.now()}`, { cache: "no-store" });
+	return Array.isArray(remote?.items) ? remote.items : [];
 }
 async function proxyVideoRating(videoId, rating) {
 	const { data: remote, queued } = await mutateWithOfflineQueue("/api/youtube/rate", {
@@ -52399,6 +51591,2232 @@ async function removeLocalPlaylistItem(userKey, playlistId, itemId) {
 	if (remote) return remote;
 	return offlineStore.removePlaylistItem(userKey, playlistId, itemId);
 }
+// src/lib/i18n.ts
+var CATEGORY_LABELS = {
+	all: {
+		km: "ទំព័រដើម",
+		en: "Home"
+	},
+	khmer_songs: {
+		km: "ចម្រៀងខ្មែរ",
+		en: "Khmer Songs"
+	},
+	karaoke: {
+		km: "ខារ៉ាអូខេ",
+		en: "Karaoke"
+	},
+	cartoons: {
+		km: "តុក្កតា",
+		en: "Cartoons"
+	},
+	movies: {
+		km: "ភាពយន្ត",
+		en: "Movies"
+	},
+	music: {
+		km: "ចម្រៀង",
+		en: "Music"
+	},
+	sports: {
+		km: "កីឡា",
+		en: "Sports"
+	},
+	news: {
+		km: "ព័ត៌មាន",
+		en: "News"
+	},
+	gaming: {
+		km: "ហ្គេម",
+		en: "Gaming"
+	},
+	comedy: {
+		km: "កំប្លែង",
+		en: "Comedy"
+	},
+	cambodia: {
+		km: "កម្ពុជា",
+		en: "Cambodia"
+	},
+	tech: {
+		km: "បច្ចេកវិទ្យា",
+		en: "Tech"
+	},
+	live: {
+		km: "ផ្សាយផ្ទាល់",
+		en: "Live"
+	},
+	education: {
+		km: "អប់រំ",
+		en: "Education"
+	},
+	kids: {
+		km: "កុមារ",
+		en: "Kids"
+	}
+};
+var HOME_CATEGORY_CHIPS = [
+	"all",
+	"khmer_songs",
+	"karaoke",
+	"cartoons",
+	"movies"
+];
+var UI_TEXT = {
+	km: {
+		brand: "CamTube",
+		navHome: "ទំព័រដើម",
+		navShorts: "វីដេអូខ្លី",
+		navSubscriptions: "ជាវ",
+		navPlaylists: "បញ្ជីចាក់",
+		navYou: "អ្នក",
+		searchPlaceholder: "ស្វែងរកលើ CamTube...",
+		searchBtn: "ស្វែងរក",
+		signInGoogle: "ចូលគណនី Google",
+		signOut: "ចាកចេញ",
+		roleAdmin: "អ្នកគ្រប់គ្រង",
+		roleUser: "សមាជិក",
+		installApp: "ដំឡើងកម្មវិធី PWA",
+		installIOS: "ដំឡើងលើ iOS",
+		offlineNotice: "គ្មានអ៊ីនធឺណិត — កំពុងប្រើទិន្នន័យក្នុងម៉ាស៊ីន",
+		offlineQueuedCount: "កំពុងរង់ចាំ Sync",
+		offlineSyncing: "កំពុង Sync សកម្មភាពក្រៅបណ្តាញ...",
+		offlineSyncNow: "Sync ឥឡូវ",
+		offlineSyncedToast: "បាន Sync សកម្មភាពក្រៅបណ្តាញដោយជោគជ័យ",
+		offlineQueuedToast: "គ្មានអ៊ីនធឺណិត — បានរក្សាទុកក្នុងជួរ Sync អូតូ",
+		views: "ដង",
+		like: "ចូលចិត្ត",
+		dislike: "មិនចូលចិត្ត",
+		share: "ចែករំលែក",
+		subscribe: "ជាវ",
+		subscribed: "បានជាវ",
+		unsubscribe: "ដកការជាវ",
+		saveToPlaylist: "បញ្ជីចាក់",
+		watchLater: "មើលពេលក្រោយ",
+		savedWatchLater: "បានរក្សាទុក",
+		removeWatchLater: "ដកចេញពីមើលពេលក្រោយ",
+		madeForKids: "សម្រាប់កុមារ",
+		noVideosFound: "រកមិនឃើញវីដេអូត្រូវនឹងពាក្យស្វែងរកទេ។",
+		clearSearch: "សម្អាតការស្វែងរក",
+		createPlaylist: "បង្កើតបញ្ជីចាក់ថ្មី",
+		editPlaylist: "កែប្រែបញ្ជីចាក់",
+		deletePlaylist: "លុបបញ្ជីចាក់",
+		playlistTitle: "ឈ្មោះបញ្ជីចាក់",
+		playlistDesc: "ការពណ៌នាខ្លី",
+		playlistCategory: "ប្រភេទ",
+		playlistCover: "រូបភាពគម្រប (PNG/JPG/WebP ≤ 2MB)",
+		uploadCover: "បង្ហោះរូបភាពគម្រប",
+		uploading: "កំពុងបង្ហោះ...",
+		publicPlaylist: "បើកជាសាធារណៈ",
+		save: "រក្សាទុក",
+		cancel: "បោះបង់",
+		confirmDeleteTitle: "បញ្ជាក់ការលុប",
+		confirmDeletePlaylistMsg: "តើអ្នកប្រាកដថាចង់លុបបញ្ជីចាក់នេះ និងវីដេអូទាំងអស់នៅខាងក្នុងមែនទេ?",
+		confirmUnsubscribeMsg: "តើអ្នកប្រាកដថាចង់ដកការជាវឆានែលនេះមែនទេ?",
+		confirm: "បញ្ជាក់",
+		emptyPlaylists: "អ្នកមិនទាន់មានបញ្ជីចាក់នៅឡើយទេ។ បង្កើតបញ្ជីចាក់ដំបូងដើម្បីរៀបចំវីដេអូដែលអ្នកចូលចិត្ត។",
+		emptySubscriptions: "អ្នកមិនទាន់បានជាវឆានែលណាមួយទេ។ ចុច \"ជាវ\" លើវីដេអូណាមួយ ដើម្បីតាមដានវីដេអូថ្មីៗនៅទីនេះ។",
+		watchHistoryTitle: "ប្រវត្តិទស្សនា",
+		likedVideosTitle: "វីដេអូដែលបានចូលចិត្ត",
+		watchLaterTitle: "មើលពេលក្រោយ",
+		clearHistory: "សម្អាត",
+		emptyHistory: "មិនទាន់មានប្រវត្តិទស្សនាទេ។",
+		emptyWatchLater: "មិនទាន់មានវីដេអូក្នុងបញ្ជីមើលពេលក្រោយទេ។",
+		emptyLikedVideos: "មិនទាន់មានវីដេអូដែលអ្នកបានចុចចូលចិត្តទេ។",
+		localSyncBanner: "ទិន្នន័យទាំងអស់ត្រូវបានរក្សាទុកអូតូក្នុងម៉ាស៊ីន (SQLite)។ ចូលគណនី Google ដើម្បី Sync ឆ្លងឧបករណ៍។",
+		videoNotes: "កំណត់ចំណាំ",
+		addNotesPlaceholder: "សរសេរចំណាំសម្រាប់វីដេអូនេះ...",
+		removeFromPlaylist: "ដកចេញ",
+		videosCount: "វីដេអូ",
+		backToExplore: "ត្រឡប់ក្រោយ",
+		toastSaved: "បានរក្សាទុកដោយជោគជ័យ",
+		toastDeleted: "បានលុបដោយជោគជ័យ",
+		toastLiked: "បានចូលចិត្តវីដេអូ",
+		toastDisliked: "បានធ្វើបច្ចុប្បន្នភាពការវាយតម្លៃ",
+		toastSubscribed: "បានជាវឆានែល",
+		toastUnsubscribed: "បានដកការជាវឆានែល",
+		toastAddedToPlaylist: "បានបញ្ចូលទៅក្នុងបញ្ជីចាក់",
+		toastSavedWatchLater: "បានរក្សាទុកក្នុងបញ្ជី \"មើលពេលក្រោយ\"",
+		toastRemovedWatchLater: "បានដកចេញពីបញ្ជី \"មើលពេលក្រោយ\"",
+		toastLinkCopied: "បានចម្លងតំណវីដេអូ",
+		validationTitleReq: "សូមបញ្ចូលឈ្មោះបញ្ជីចាក់ (១–១២០ តួអក្សរ)។",
+		autoPlay: "ចាក់ស្វ័យប្រវត្តិ",
+		autoPlayOn: "បើក",
+		autoPlayOff: "បិទ",
+		autoPlayEnabledToast: "បានបើកការចាក់ស្វ័យប្រវត្តិ",
+		autoPlayDisabledToast: "បានបិទការចាក់ស្វ័យប្រវត្តិ",
+		recentSearches: "ការស្វែងរកថ្មីៗ",
+		clearRecentSearches: "សម្អាតទាំងអស់",
+		removeSearchItem: "លុបការស្វែងរក",
+		downloadAndroidApk: "ទាញយក Android APK",
+		downloadLatestApkFile: "ទាញយក camtube-debug.apk ចុងក្រោយ",
+		viewAllReleases: "មើល GitHub Releases ទាំងអស់",
+		configureGithubRepo: "កំណត់ GitHub Repository",
+		githubRepoLabel: "GitHub Repository (ឧ. username/camtube)",
+		apkModalSubtitle: "រាល់ពេល Push ទៅ branch main, GitHub Actions នឹង Build ឯកសារ camtube-debug.apk ដោយស្វ័យប្រវត្តិ និងដាក់ក្នុង GitHub Releases។",
+		apkRepoInvalidError: "សូមបញ្ចូលទម្រង់ owner/repo ឬតំណ https://github.com/owner/repo ឱ្យបានត្រឹមត្រូវ។",
+		shortsTitle: "វីដេអូខ្លី",
+		shortsSubtitle: "វីដេអូខ្លី",
+		upNext: "វីដេអូបន្ទាប់",
+		commentsTitle: "មតិយោបល់",
+		addCommentPlaceholder: "បន្ថែមមតិយោបល់...",
+		postComment: "បញ្ជូន",
+		emptyComments: "មិនទាន់មានមតិយោបល់នៅឡើយទេ។ ក្លាយជាអ្នកដំបូងដែលបញ្ចេញមតិ!",
+		showMore: "មើលបន្ថែម",
+		showLess: "បង្ហាញតិច",
+		settingsTitle: "ការកំណត់កម្មវិធី",
+		darkModeLabel: "ផ្ទាំងងងឹត",
+		languageLabel: "ភាសា",
+		installAndDownloadTitle: "ដំឡើងកម្មវិធី និងទាញយក APK",
+		allChannels: "ទាំងអស់",
+		deleteComment: "លុប",
+		youProfileName: "អ្នកប្រើប្រាស់ CamTube",
+		youSubtitle: "រក្សាទុកអូតូក្នុងឧបករណ៍",
+		addToPlaylistTitle: "រក្សាទុកក្នុងបញ្ជីចាក់",
+		quickNewPlaylist: "ឈ្មោះបញ្ជីចាក់ថ្មី...",
+		localProfileBtn: "គណនីក្នុងម៉ាស៊ីន",
+		localProfileEdit: "កែប្រែគណនី",
+		localProfileTitle: "បង្កើតគណនីប្រើប្រាស់ភ្លាមៗ",
+		localProfileEditTitle: "កែប្រែគណនីក្នុងម៉ាស៊ីន",
+		localProfileSubtitle: "រក្សាទុកការជាវ បញ្ជីចាក់ ការចូលចិត្ត ប្រវត្តិទស្សនា និងមតិយោបល់ដោយស្វ័យប្រវត្តិលើទូរស័ព្ទនេះ ដោយមិនចាំបាច់ចាកចេញពីកម្មវិធី។",
+		localProfileNameLabel: "ឈ្មោះបង្ហាញ",
+		localProfileNamePlaceholder: "ឧ. សុខា",
+		localProfileColorLabel: "ជ្រើសរើសពណ៌រូបតំណាង",
+		localProfileBadgeLabel: "ស្លាកសញ្ញា (ជម្រើស)",
+		localProfileContinueNow: "បន្តប្រើភ្លាមៗ",
+		localProfileSaveBtn: "រក្សាទុកគណនី",
+		localProfileFallbackNotice: "ផ្ទាំងចូលគណនីត្រូវបានរារាំង — សូមប្រើគណនីក្នុងម៉ាស៊ីនភ្លាមៗនៅទីនេះ។",
+		localProfileSavedToast: "បានរក្សាទុកគណនីក្នុងម៉ាស៊ីនដោយជោគជ័យ",
+		localProfileActiveSubtitle: "គណនីក្នុងម៉ាស៊ីន",
+		backgroundPlay: "ស្តាប់ក្នុងផ្ទៃខាងក្រោយ",
+		backgroundPlayActive: "កំពុងលេងក្នុងផ្ទៃខាងក្រោយ",
+		backgroundPlayEnabledToast: "បានបើកការស្តាប់តន្ត្រីក្នុងផ្ទៃខាងក្រោយ",
+		backgroundPlayDisabledToast: "បានបិទការស្តាប់ក្នុងផ្ទៃខាងក្រោយ",
+		minimizePlayer: "បង្រួមកម្មវិធីចាក់",
+		expandPlayer: "បើកពេញអេក្រង់",
+		closeMiniPlayer: "បិទកម្មវិធីចាក់",
+		playNext: "បន្ត",
+		pullToRefresh: "ទាញចុះក្រោមដើម្បីផ្ទុកវីដេអូថ្មី",
+		releaseToRefresh: "លែងដៃដើម្បីផ្ទុកថ្មី",
+		refreshingFeed: "កំពុងផ្ទុកវីដេអូថ្មីៗ...",
+		loadingMoreVideos: "កំពុងផ្ទុកវីដេអូបន្ថែម...",
+		loadMoreVideos: "ផ្ទុកវីដេអូបន្ថែម",
+		endOfFeed: "បានបង្ហាញវីដេអូទាំងអស់ហើយ",
+		videoMode: "វីដេអូ",
+		audioMode: "តន្ត្រី",
+		audioModeSubtitle: "កំពុងចាក់ក្នុងរបៀបស្តាប់តន្ត្រី",
+		playbackSpeed: "ល្បឿន",
+		captions: "អក្សររត់ (CC)",
+		captionsOn: "បានបើកអក្សររត់ (CC)",
+		captionsOff: "បានបិទអក្សររត់ (CC)",
+		switchLanguage: "ប្តូរភាសា (ខ្មែរ / English)",
+		instantSuggestions: "ការណែនាំភ្លាមៗ",
+		matchingVideos: "វីដេអូដែលត្រូវគ្នា",
+		enterFullscreen: "ពេញអេក្រង់",
+		exitFullscreen: "ចាកចេញពីពេញអេក្រង់",
+		orientationLock: "ចាក់សោទិសអេក្រង់",
+		orientationLocked: "បានចាក់សោទិសអេក្រង់",
+		orientationUnlocked: "បានដោះសោទិសអេក្រង់",
+		playbackMode: "របៀបចាក់",
+		playbackSequential: "ចាក់តាមលំដាប់",
+		playbackRepeatAll: "ចាក់ឡើងវិញទាំងអស់",
+		playbackShuffle: "ចាក់ចៃដន្យ",
+		fillScreen: "បំពេញអេក្រង់",
+		fitScreen: "សមល្មម",
+		muteAudio: "បិទសំឡេង",
+		unmuteAudio: "បើកសំឡេង",
+		playPrevious: "ថយក្រោយ",
+		rewind10: "ថយក្រោយ ១០ វិនាទី",
+		forward10: "ទៅមុខ ១០ វិនាទី",
+		channelVideosTitle: "វីដេអូពីឆានែល",
+		viewChannel: "មើលឆានែល",
+		backToHomeFeed: "ត្រឡប់ទៅទំព័រដើម",
+		randomDiscoveryTag: "ប្រធានបទថ្មីៗ",
+		libraryTitle: "បណ្ណាល័យរបស់អ្នក",
+		voiceSearch: "ស្វែងរកដោយសំឡេង",
+		voiceSearchStop: "បញ្ឈប់ការស្តាប់",
+		voiceListeningKm: "កំពុងស្តាប់ជាភាសាខ្មែរ...",
+		voiceListeningEn: "កំពុងស្តាប់ជាភាសាអង់គ្លេស...",
+		voiceSpeakNow: "សូមនិយាយឥឡូវនេះ...",
+		voiceSearchUnsupported: "កម្មវិធីរុករកនេះមិនទាន់គាំទ្រការស្វែងរកដោយសំឡេងទេ។",
+		voiceSearchDenied: "សូមអនុញ្ញាតសិទ្ធិមីក្រូហ្វូនដើម្បីស្វែងរកដោយសំឡេង។",
+		voiceSearchNoSpeech: "មិនឮសំឡេងទេ — សូមសាកល្បងម្តងទៀត។",
+		voiceSearchError: "ការស្វែងរកដោយសំឡេងមិនជោគជ័យ — សូមសាកល្បងម្តងទៀត។",
+		iosBannerTitle: "ដំឡើង CamTube លើអេក្រង់ដើម",
+		iosBannerSteps: "ចុចប៊ូតុង Share → \"Add to Home Screen\"",
+		dismissBanner: "បិទការជូនដំណឹង",
+		volume: "សំឡេង",
+		goHome: "ទំព័រដើម",
+		closeToHome: "បិទទៅទំព័រដើម",
+		zoomOriginal: "ដើម",
+		zoomFill: "ពេញអេក្រង់",
+		zoomOriginalHud: "ទំហំដើម (16:9)",
+		zoomFillHud: "ពង្រីកពេញអេក្រង់",
+		personalizedFeedTag: "សម្រាប់អ្នក",
+		searchFilterAll: "ទាំងអស់",
+		searchFilterVideos: "វីដេអូ",
+		searchFilterShorts: "វីដេអូខ្លី",
+		subscribersSuffix: "អ្នកជាវ",
+		loadingMoreShorts: "កំពុងផ្ទុកវីដេអូខ្លីថ្មីៗ...",
+		refreshShorts: "ផ្ទុកវីដេអូខ្លីថ្មី",
+		loadingMoreRelated: "កំពុងផ្ទុកវីដេអូពាក់ព័ន្ធបន្ថែម...",
+		loadMoreRelated: "ផ្ទុកវីដេអូបន្ថែម",
+		channelTabAll: "ទាំងអស់",
+		channelTabPlaylists: "បញ្ជីចាក់",
+		channelTabVlogs: "វីឡុក",
+		channelTabLongVideos: "វីដេអូវែង",
+		channelTabShorts: "វីដេអូខ្លី",
+		channelSortLatest: "ថ្មីបំផុត",
+		channelSortPopular: "ពេញនិយម",
+		channelSortOldest: "ចាស់បំផុត",
+		channelNotifyOn: "បានបើកការជូនដំណឹង",
+		channelNotifyOff: "បានបិទការជូនដំណឹង",
+		channelNotifyLabel: "ការជូនដំណឹងឆានែល",
+		channelBackPrevious: "ត្រឡប់ក្រោយ",
+		channelEmptyTab: "មិនមានវីដេអូក្នុងប្រភេទនេះនៅឡើយទេ។",
+		channelLoadAllMore: "ផ្ទុកវីដេអូបន្ថែមពីឆានែល",
+		channelPlaylistBack: "ត្រឡប់ទៅបញ្ជីចាក់ទាំងអស់",
+		channelLoadingPlaylist: "កំពុងផ្ទុកវីដេអូក្នុងបញ្ជីចាក់...",
+		channelTotalVideos: "វីដេអូសរុប"
+	},
+	en: {
+		brand: "CamTube",
+		navHome: "Home",
+		navShorts: "Shorts",
+		navSubscriptions: "Subscriptions",
+		navPlaylists: "Playlists",
+		navYou: "You",
+		searchPlaceholder: "Search CamTube...",
+		searchBtn: "Search",
+		signInGoogle: "Sign in with Google",
+		signOut: "Sign Out",
+		roleAdmin: "Admin",
+		roleUser: "Member",
+		installApp: "Install PWA App",
+		installIOS: "Install on iOS",
+		offlineNotice: "Offline — showing locally cached data",
+		offlineQueuedCount: "queued to sync",
+		offlineSyncing: "Syncing offline actions...",
+		offlineSyncNow: "Sync now",
+		offlineSyncedToast: "Synced offline actions",
+		offlineQueuedToast: "Offline — action queued for automatic sync",
+		views: "views",
+		like: "Like",
+		dislike: "Dislike",
+		share: "Share",
+		subscribe: "Subscribe",
+		subscribed: "Subscribed",
+		unsubscribe: "Unsubscribe",
+		saveToPlaylist: "Save",
+		watchLater: "Watch Later",
+		savedWatchLater: "Saved",
+		removeWatchLater: "Remove from Watch Later",
+		madeForKids: "Made for Kids",
+		noVideosFound: "No videos matched your search.",
+		clearSearch: "Clear Search",
+		createPlaylist: "New Playlist",
+		editPlaylist: "Edit Playlist",
+		deletePlaylist: "Delete Playlist",
+		playlistTitle: "Playlist Title",
+		playlistDesc: "Description",
+		playlistCategory: "Category",
+		playlistCover: "Cover Artwork (PNG/JPG/WebP ≤ 2MB)",
+		uploadCover: "Upload Cover Image",
+		uploading: "Uploading...",
+		publicPlaylist: "Public playlist",
+		save: "Save",
+		cancel: "Cancel",
+		confirmDeleteTitle: "Confirm Deletion",
+		confirmDeletePlaylistMsg: "Delete this playlist and all videos saved inside it?",
+		confirmUnsubscribeMsg: "Unsubscribe from this channel?",
+		confirm: "Confirm",
+		emptyPlaylists: "No playlists yet. Create one to organize your favorite videos.",
+		emptySubscriptions: "No channel subscriptions yet. Tap Subscribe on any video to see its uploads here.",
+		watchHistoryTitle: "History",
+		likedVideosTitle: "Liked videos",
+		watchLaterTitle: "Watch Later",
+		clearHistory: "Clear all",
+		emptyHistory: "Videos you watch will appear here.",
+		emptyWatchLater: "Save videos to Watch Later from any video menu.",
+		emptyLikedVideos: "Videos you like will appear here.",
+		localSyncBanner: "All data persists automatically on this device.",
+		videoNotes: "Notes",
+		addNotesPlaceholder: "Add personal notes...",
+		removeFromPlaylist: "Remove",
+		videosCount: "videos",
+		backToExplore: "Back",
+		toastSaved: "Saved",
+		toastDeleted: "Deleted",
+		toastLiked: "Added to Liked videos",
+		toastDisliked: "Rating updated",
+		toastSubscribed: "Subscription added",
+		toastUnsubscribed: "Subscription removed",
+		toastAddedToPlaylist: "Saved to playlist",
+		toastSavedWatchLater: "Saved to Watch Later",
+		toastRemovedWatchLater: "Removed from Watch Later",
+		toastLinkCopied: "Link copied to clipboard",
+		validationTitleReq: "Please enter a playlist title (1–120 characters).",
+		autoPlay: "Auto-play",
+		autoPlayOn: "On",
+		autoPlayOff: "Off",
+		autoPlayEnabledToast: "Auto-play enabled",
+		autoPlayDisabledToast: "Auto-play disabled",
+		recentSearches: "Recent Searches",
+		clearRecentSearches: "Clear all",
+		removeSearchItem: "Remove search",
+		downloadAndroidApk: "Download Android APK",
+		downloadLatestApkFile: "Download Latest camtube-debug.apk",
+		viewAllReleases: "View GitHub Releases",
+		configureGithubRepo: "Configure GitHub Repository",
+		githubRepoLabel: "GitHub Repository (e.g. username/camtube)",
+		apkModalSubtitle: "Every push to main triggers GitHub Actions to build camtube-debug.apk and publish it to your latest GitHub Release.",
+		apkRepoInvalidError: "Enter a valid owner/repo slug or https://github.com/owner/repo URL.",
+		shortsTitle: "Shorts",
+		shortsSubtitle: "Short videos",
+		upNext: "Up Next",
+		commentsTitle: "Comments",
+		addCommentPlaceholder: "Add a comment...",
+		postComment: "Comment",
+		emptyComments: "No comments yet. Be the first to share your thoughts!",
+		showMore: "...more",
+		showLess: "Show less",
+		settingsTitle: "App Settings",
+		darkModeLabel: "Dark theme",
+		languageLabel: "Language",
+		installAndDownloadTitle: "Install App & Android APK",
+		allChannels: "All",
+		deleteComment: "Delete",
+		youProfileName: "CamTube",
+		youSubtitle: "Saved locally on this device",
+		addToPlaylistTitle: "Save video to...",
+		quickNewPlaylist: "New playlist name...",
+		localProfileBtn: "Local Profile",
+		localProfileEdit: "Edit Profile",
+		localProfileTitle: "Instant Local Profile",
+		localProfileEditTitle: "Edit Local Profile",
+		localProfileSubtitle: "Subscriptions, playlists, likes, and watch history save permanently on this device.",
+		localProfileNameLabel: "Display Name",
+		localProfileNamePlaceholder: "e.g. Sokha",
+		localProfileColorLabel: "Pick Avatar Color",
+		localProfileBadgeLabel: "Avatar Tag (Optional)",
+		localProfileContinueNow: "Continue Immediately",
+		localProfileSaveBtn: "Save Profile",
+		localProfileFallbackNotice: "Continue locally on this device.",
+		localProfileSavedToast: "Saved",
+		localProfileActiveSubtitle: "Saved on this device",
+		backgroundPlay: "Background Play",
+		backgroundPlayActive: "Playing in background",
+		backgroundPlayEnabledToast: "Background music play enabled",
+		backgroundPlayDisabledToast: "Background play disabled",
+		minimizePlayer: "Minimize",
+		expandPlayer: "Expand player",
+		closeMiniPlayer: "Close player",
+		playNext: "Next",
+		pullToRefresh: "Pull down to refresh",
+		releaseToRefresh: "Release to refresh",
+		refreshingFeed: "Refreshing feed...",
+		loadingMoreVideos: "Loading more videos...",
+		loadMoreVideos: "Load more videos",
+		endOfFeed: "You have reached the end of the feed",
+		videoMode: "Video",
+		audioMode: "Music",
+		audioModeSubtitle: "Playing in Music Audio Mode",
+		playbackSpeed: "Speed",
+		captions: "Captions (CC)",
+		captionsOn: "Captions turned on",
+		captionsOff: "Captions turned off",
+		switchLanguage: "Switch language (English / Khmer)",
+		instantSuggestions: "Suggestions",
+		matchingVideos: "Matching videos",
+		enterFullscreen: "Fullscreen",
+		exitFullscreen: "Exit fullscreen",
+		orientationLock: "Orientation lock",
+		orientationLocked: "Orientation locked",
+		orientationUnlocked: "Orientation unlocked",
+		playbackMode: "Playback mode",
+		playbackSequential: "Sequential",
+		playbackRepeatAll: "Repeat All",
+		playbackShuffle: "Shuffle",
+		fillScreen: "Fill screen",
+		fitScreen: "Fit screen",
+		muteAudio: "Mute",
+		unmuteAudio: "Unmute",
+		playPrevious: "Previous",
+		rewind10: "Rewind 10s",
+		forward10: "Forward 10s",
+		channelVideosTitle: "Channel videos",
+		viewChannel: "View channel",
+		backToHomeFeed: "Back to Home",
+		randomDiscoveryTag: "Fresh topics",
+		libraryTitle: "Your Library",
+		voiceSearch: "Voice search",
+		voiceSearchStop: "Stop listening",
+		voiceListeningKm: "Listening in Khmer...",
+		voiceListeningEn: "Listening in English...",
+		voiceSpeakNow: "Speak now...",
+		voiceSearchUnsupported: "Voice search is not supported on this browser.",
+		voiceSearchDenied: "Please allow microphone access for voice search.",
+		voiceSearchNoSpeech: "No speech detected — please try again.",
+		voiceSearchError: "Voice search failed — please try again.",
+		iosBannerTitle: "Install CamTube App",
+		iosBannerSteps: "Tap Share → \"Add to Home Screen\"",
+		dismissBanner: "Dismiss banner",
+		volume: "Volume",
+		goHome: "Home",
+		closeToHome: "Close to Home",
+		zoomOriginal: "Original",
+		zoomFill: "Fill",
+		zoomOriginalHud: "Original Aspect Ratio (16:9)",
+		zoomFillHud: "Zoomed to Fill",
+		personalizedFeedTag: "For you",
+		searchFilterAll: "All",
+		searchFilterVideos: "Videos",
+		searchFilterShorts: "Shorts",
+		subscribersSuffix: "subscribers",
+		loadingMoreShorts: "Loading more Shorts...",
+		refreshShorts: "Refresh Shorts",
+		loadingMoreRelated: "Loading more related videos...",
+		loadMoreRelated: "Load more videos",
+		channelTabAll: "All",
+		channelTabPlaylists: "Playlists",
+		channelTabVlogs: "Vlogs",
+		channelTabLongVideos: "Long Videos",
+		channelTabShorts: "Shorts",
+		channelSortLatest: "Latest",
+		channelSortPopular: "Popular",
+		channelSortOldest: "Oldest",
+		channelNotifyOn: "Notifications turned on",
+		channelNotifyOff: "Notifications muted",
+		channelNotifyLabel: "Channel notifications",
+		channelBackPrevious: "Back",
+		channelEmptyTab: "No videos found in this tab yet.",
+		channelLoadAllMore: "Load more channel videos",
+		channelPlaylistBack: "All playlists",
+		channelLoadingPlaylist: "Loading playlist videos...",
+		channelTotalVideos: "total videos"
+	}
+};
+function t(lang) {
+	return UI_TEXT[lang];
+}
+function formatCompactNumber(num) {
+	if (num >= 1e9) return `${(num / 1e9).toFixed(1)}B`;
+	if (num >= 1e6) return `${(num / 1e6).toFixed(1)}M`;
+	if (num >= 1e3) return `${(num / 1e3).toFixed(1)}K`;
+	return String(num);
+}
+function formatTimeAgo(isoDate, lang) {
+	const ts = Date.parse(isoDate);
+	if (Number.isNaN(ts)) return lang === "km" ? "ថ្មីៗនេះ" : "Recently";
+	const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1e3));
+	if (diffSec < 60) return lang === "km" ? "អម្បាញ់មិញ" : "Just now";
+	const mins = Math.floor(diffSec / 60);
+	if (mins < 60) return lang === "km" ? `${mins} នាទីមុន` : `${mins}m ago`;
+	const hours = Math.floor(mins / 60);
+	if (hours < 24) return lang === "km" ? `${hours} ម៉ោងមុន` : `${hours}h ago`;
+	const days = Math.floor(hours / 24);
+	if (days < 7) return lang === "km" ? `${days} ថ្ងៃមុន` : `${days}d ago`;
+	const weeks = Math.floor(days / 7);
+	if (weeks < 5) return lang === "km" ? `${weeks} សប្តាហ៍មុន` : `${weeks}w ago`;
+	const months = Math.floor(days / 30);
+	if (months < 12) return lang === "km" ? `${months} ខែមុន` : `${months}mo ago`;
+	const years = Math.floor(days / 365);
+	return lang === "km" ? `${years} ឆ្នាំមុន` : `${years}y ago`;
+}
+// node_modules/react/cjs/react-jsx-runtime.production.js
+/**
+* @license React
+* react-jsx-runtime.production.js
+*
+* Copyright (c) Meta Platforms, Inc. and affiliates.
+*
+* This source code is licensed under the MIT license found in the
+* LICENSE file in the root directory of this source tree.
+*/
+var require_react_jsx_runtime_production = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var REACT_ELEMENT_TYPE = Symbol.for("react.transitional.element");
+	var REACT_FRAGMENT_TYPE = Symbol.for("react.fragment");
+	function jsxProd(type, config, maybeKey) {
+		var key = null;
+		void 0 !== maybeKey && (key = "" + maybeKey);
+		void 0 !== config.key && (key = "" + config.key);
+		if ("key" in config) {
+			maybeKey = {};
+			for (var propName in config) "key" !== propName && (maybeKey[propName] = config[propName]);
+		} else maybeKey = config;
+		config = maybeKey.ref;
+		return {
+			$$typeof: REACT_ELEMENT_TYPE,
+			type,
+			key,
+			ref: void 0 !== config ? config : null,
+			props: maybeKey
+		};
+	}
+	exports.Fragment = REACT_FRAGMENT_TYPE;
+	exports.jsx = jsxProd;
+	exports.jsxs = jsxProd;
+}));
+// src/components/VideoThumbnail.tsx
+var import_jsx_runtime = (/* @__PURE__ */ __commonJSMin(((exports, module) => {
+	module.exports = require_react_jsx_runtime_production();
+})))();
+var VideoThumbnail = import_react.memo(({ src, alt, duration, className = "" }) => {
+	const [failed, setFailed] = (0, import_react.useState)(false);
+	const isLive = duration?.trim().toUpperCase() === "LIVE";
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: `relative overflow-hidden bg-[#212121] ${className}`,
+		children: [!failed && src ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+			src,
+			alt,
+			loading: "lazy",
+			decoding: "async",
+			referrerPolicy: "no-referrer",
+			onError: () => setFailed(true),
+			className: "w-full h-full object-cover transition-transform duration-200 will-change-transform group-hover:scale-[1.02]"
+		}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "w-full h-full flex flex-col items-center justify-center bg-[#181818] p-4 text-center",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "w-11 h-11 rounded-full bg-[#FF0000] text-white flex items-center justify-center",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-5 h-5 fill-current ml-0.5" })
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+				className: "mt-2 text-xs text-[#AAAAAA] line-clamp-2 max-w-[180px]",
+				children: alt
+			})]
+		}), duration && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+			className: `absolute bottom-2 right-2 px-1.5 py-0.5 rounded text-[11px] font-medium inline-flex items-center gap-1 ${isLive ? "bg-[#FF0000] text-white font-semibold tracking-wide" : "bg-black/85 text-white font-mono-tabular"}`,
+			children: [isLive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Radio, { className: "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: duration })]
+		})]
+	});
+});
+VideoThumbnail.displayName = "VideoThumbnail";
+// src/components/VideoCard.tsx
+var VideoCard = import_react.memo(({ lang, video, isInWatchLater, onSelect, onSelectChannel, onToggleWatchLater, onOpenPlaylistModal, onShare }) => {
+	const copy = t(lang);
+	const [menuOpen, setMenuOpen] = (0, import_react.useState)(false);
+	const [avatarFailed, setAvatarFailed] = (0, import_react.useState)(false);
+	const menuRef = (0, import_react.useRef)(null);
+	(0, import_react.useEffect)(() => {
+		if (!menuOpen) return;
+		const handleOutsideClick = (event) => {
+			if (menuRef.current && !menuRef.current.contains(event.target)) setMenuOpen(false);
+		};
+		document.addEventListener("mousedown", handleOutsideClick);
+		return () => document.removeEventListener("mousedown", handleOutsideClick);
+	}, [menuOpen]);
+	const displayTitle = lang === "km" && video.titleKm ? video.titleKm : video.title;
+	const timeAgo = formatTimeAgo(video.publishedAt, lang);
+	const viewsText = video.viewCount > 0 ? `${formatCompactNumber(video.viewCount)} ${copy.views}` : null;
+	const cleanSubCount = video.subscriberCount && video.subscriberCount.toLowerCase() !== "youtube" ? `${video.subscriberCount} ${copy.subscribersSuffix}` : null;
+	const secondaryMeta = [viewsText, timeAgo].filter(Boolean).join(" · ");
+	const initial = (video.channelTitle || "C").trim().slice(0, 1).toUpperCase();
+	const handleChannelClick = (e) => {
+		e.stopPropagation();
+		if (onSelectChannel) onSelectChannel({
+			channelId: video.channelId,
+			channelTitle: video.channelTitle,
+			channelAvatarUrl: video.channelAvatarUrl,
+			subscriberCount: video.subscriberCount && video.subscriberCount.toLowerCase() !== "youtube" ? video.subscriberCount : "",
+			uploadsPlaylistId: video.uploadsPlaylistId
+		});
+		else onSelect(video);
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
+		className: "cv-card group flex flex-col",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+			type: "button",
+			onClick: () => onSelect(video),
+			className: "w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FF0000] sm:rounded-xl overflow-hidden cursor-pointer",
+			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoThumbnail, {
+				src: video.thumbnailUrl,
+				alt: displayTitle,
+				duration: video.duration,
+				className: "w-full aspect-video sm:rounded-xl"
+			})
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "px-3 sm:px-0 pt-2.5 pb-4 sm:pb-1 space-y-2",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-start justify-between gap-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: () => onSelect(video),
+					className: "flex-1 min-w-0 text-left cursor-pointer",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+						className: "text-[15px] sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] leading-snug line-clamp-2 group-hover:text-[#0F0F0F] dark:group-hover:text-white",
+						children: displayTitle
+					})
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					ref: menuRef,
+					className: "relative shrink-0 -mr-1.5 -mt-1",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: (e) => {
+							e.stopPropagation();
+							setMenuOpen((prev) => !prev);
+						},
+						"aria-label": "More options",
+						"aria-expanded": menuOpen,
+						className: "w-8 h-8 rounded-full flex items-center justify-center text-[#606060] dark:text-[#AAAAAA] hover:text-[#0F0F0F] dark:hover:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] transition-colors cursor-pointer",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EllipsisVertical, { className: "w-4 h-4" })
+					}), menuOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						role: "menu",
+						className: "absolute right-0 top-9 z-40 w-56 rounded-xl bg-white dark:bg-[#282828] border border-[#E5E5E5] dark:border-[#3F3F3F] shadow-xl py-1.5",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								role: "menuitem",
+								onClick: () => {
+									setMenuOpen(false);
+									onToggleWatchLater(video);
+								},
+								className: "w-full min-h-[42px] px-3.5 py-2 flex items-center gap-3 text-left text-xs sm:text-sm text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#3F3F3F] transition-colors cursor-pointer",
+								children: [isInWatchLater ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4 text-[#FF0000] shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "truncate",
+									children: isInWatchLater ? copy.removeWatchLater : copy.watchLater
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								role: "menuitem",
+								onClick: () => {
+									setMenuOpen(false);
+									onOpenPlaylistModal(video);
+								},
+								className: "w-full min-h-[42px] px-3.5 py-2 flex items-center gap-3 text-left text-xs sm:text-sm text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#3F3F3F] transition-colors cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ListPlus, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "truncate",
+									children: copy.addToPlaylistTitle
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								role: "menuitem",
+								onClick: () => {
+									setMenuOpen(false);
+									onShare(video);
+								},
+								className: "w-full min-h-[42px] px-3.5 py-2 flex items-center gap-3 text-left text-xs sm:text-sm text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#3F3F3F] transition-colors cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Share2, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "truncate",
+									children: copy.share
+								})]
+							})
+						]
+					})]
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2.5 min-w-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: handleChannelClick,
+					"aria-label": video.channelTitle,
+					className: "w-8 h-8 rounded-full overflow-hidden bg-[#E5E5E5] dark:bg-[#272727] shrink-0 flex items-center justify-center text-[11px] font-bold text-[#0F0F0F] dark:text-[#F1F1F1] cursor-pointer hover:ring-2 hover:ring-[#FF0000]/60 transition-all",
+					children: video.channelAvatarUrl && !avatarFailed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+						src: video.channelAvatarUrl,
+						alt: video.channelTitle,
+						loading: "lazy",
+						decoding: "async",
+						referrerPolicy: "no-referrer",
+						onError: () => setAvatarFailed(true),
+						className: "w-full h-full object-cover"
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: initial })
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex-1 min-w-0 text-left",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-1.5 min-w-0 text-xs text-[#606060] dark:text-[#AAAAAA]",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: handleChannelClick,
+							className: "font-medium text-[#3F3F3F] dark:text-[#D4D4D4] hover:text-[#0F0F0F] dark:hover:text-white transition-colors cursor-pointer truncate",
+							children: video.channelTitle
+						}), cleanSubCount && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							"aria-hidden": "true",
+							className: "shrink-0",
+							children: "·"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "truncate tabular-nums shrink-0 text-[11px]",
+							children: cleanSubCount
+						})] })]
+					}), secondaryMeta && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[11px] text-[#606060] dark:text-[#9A9A9A] truncate tabular-nums leading-snug",
+						children: secondaryMeta
+					})]
+				})]
+			})]
+		})]
+	});
+});
+VideoCard.displayName = "VideoCard";
+// src/components/ChannelPageView.tsx
+var VLOG_KEYWORD_REGEX = /\bvlog(?:s|ging|ger)?\b|វីឡុក|ប្រចាំថ្ងៃ|ដំណើរកម្សាន្ត|ដំណើរ|ទេសចរណ៍|ជីវិត|behind\s*the\s*scenes|bts|day\s*in\s*(?:my|the)\s*life|daily|travel|trip|diary|tour|podcast|interview|q\s*&\s*a|storytime|unboxing|review|street\s*food|cooking|challenge|episode|ep\.?\s*\d|ភាគ|ជជែក|សម្ភាសន៍/i;
+function isChannelShortVideo(video) {
+	return Boolean(video.isShort) || isVideoShortUnderOneMinute(video);
+}
+function isChannelVlogVideo(video) {
+	const hay = `${video.title} ${video.titleKm || ""} ${video.description || ""} ${(video.tags || []).join(" ")}`;
+	return VLOG_KEYWORD_REGEX.test(hay);
+}
+function sortChannelVideos(items, sortOrder) {
+	const copy = [...items];
+	if (sortOrder === "popular") return copy.sort((a, b) => (b.viewCount || 0) - (a.viewCount || 0));
+	if (sortOrder === "oldest") return copy.sort((a, b) => {
+		return (Date.parse(a.publishedAt) || 0) - (Date.parse(b.publishedAt) || 0);
+	});
+	return copy.sort((a, b) => {
+		const ta = Date.parse(a.publishedAt) || 0;
+		return (Date.parse(b.publishedAt) || 0) - ta;
+	});
+}
+var ChannelPageView = ({ lang, channelTarget, channelMeta, videos, playlists, loading, loadingMore, hasMore, isSubscribed, notificationsEnabled, watchLater, onBack, onRefresh, onLoadMore, onToggleSubscribe, onToggleNotifications, onWatchVideo, onOpenShort, onToggleWatchLater, onOpenPlaylistModal, onShare }) => {
+	const copy = t(lang);
+	const [activeTab, setActiveTab] = (0, import_react.useState)("all");
+	const [sortOrder, setSortOrder] = (0, import_react.useState)("latest");
+	const [avatarFailed, setAvatarFailed] = (0, import_react.useState)(false);
+	const [bannerFailed, setBannerFailed] = (0, import_react.useState)(false);
+	const [selectedPlaylist, setSelectedPlaylist] = (0, import_react.useState)(null);
+	const [playlistVideos, setPlaylistVideos] = (0, import_react.useState)([]);
+	const [loadingPlaylist, setLoadingPlaylist] = (0, import_react.useState)(false);
+	const sentinelRef = (0, import_react.useRef)(null);
+	(0, import_react.useEffect)(() => {
+		setActiveTab("all");
+		setSortOrder("latest");
+		setAvatarFailed(false);
+		setBannerFailed(false);
+		setSelectedPlaylist(null);
+		setPlaylistVideos([]);
+	}, [channelTarget.channelId]);
+	(0, import_react.useEffect)(() => {
+		if (!hasMore || loading || loadingMore || activeTab === "playlists") return;
+		const node = sentinelRef.current;
+		if (!node || typeof IntersectionObserver === "undefined") return;
+		const observer = new IntersectionObserver((entries) => {
+			if (entries.some((e) => e.isIntersecting)) onLoadMore();
+		}, { rootMargin: "600px 0px" });
+		observer.observe(node);
+		return () => observer.disconnect();
+	}, [
+		activeTab,
+		hasMore,
+		loading,
+		loadingMore,
+		onLoadMore,
+		videos.length
+	]);
+	const resolvedTitle = channelMeta?.channelTitle || channelTarget.channelTitle;
+	const resolvedAvatar = channelMeta?.avatarUrl || channelTarget.channelAvatarUrl || "";
+	const resolvedBanner = channelMeta?.bannerUrl || "";
+	const rawSubCount = channelMeta?.subscriberCount || channelTarget.subscriberCount || "";
+	const resolvedSubscribers = rawSubCount && rawSubCount.toLowerCase() !== "youtube" ? rawSubCount : "";
+	const totalVideoCount = Math.max(channelMeta?.totalVideoCount || 0, videos.length);
+	const { allVideos, longVideos, shortVideos, vlogVideos } = (0, import_react.useMemo)(() => {
+		const longs = [];
+		const shorts = [];
+		const vlogs = [];
+		for (const v of videos) {
+			if (isChannelShortVideo(v)) shorts.push({
+				...v,
+				isShort: true
+			});
+			else longs.push(v);
+			if (isChannelVlogVideo(v)) vlogs.push(v);
+		}
+		return {
+			allVideos: videos,
+			longVideos: longs,
+			shortVideos: shorts,
+			vlogVideos: vlogs
+		};
+	}, [videos]);
+	const displayPlaylists = (0, import_react.useMemo)(() => {
+		if (playlists.length > 0) return playlists;
+		const auto = [];
+		if (allVideos.length > 0) auto.push({
+			id: `auto_latest_${channelTarget.channelId}`,
+			title: lang === "km" ? "វីដេអូទាំងអស់របស់ឆានែល" : "All Channel Uploads",
+			thumbnailUrl: allVideos[0].thumbnailUrl,
+			videoCount: allVideos.length,
+			videos: sortChannelVideos(allVideos, "latest")
+		});
+		if (longVideos.length > 0) auto.push({
+			id: `auto_popular_${channelTarget.channelId}`,
+			title: lang === "km" ? "វីដេអូពេញនិយម" : "Popular Long Videos",
+			thumbnailUrl: sortChannelVideos(longVideos, "popular")[0]?.thumbnailUrl || "",
+			videoCount: longVideos.length,
+			videos: sortChannelVideos(longVideos, "popular")
+		});
+		if (shortVideos.length > 0) auto.push({
+			id: `auto_shorts_${channelTarget.channelId}`,
+			title: lang === "km" ? "បណ្តុំវីដេអូខ្លី (Shorts)" : "Shorts Collection",
+			thumbnailUrl: shortVideos[0].thumbnailUrl,
+			videoCount: shortVideos.length,
+			videos: shortVideos
+		});
+		if (vlogVideos.length > 0) auto.push({
+			id: `auto_vlogs_${channelTarget.channelId}`,
+			title: lang === "km" ? "វីឡុក និងរឿងរ៉ាវ" : "Vlogs & Stories",
+			thumbnailUrl: vlogVideos[0].thumbnailUrl,
+			videoCount: vlogVideos.length,
+			videos: vlogVideos
+		});
+		return auto;
+	}, [
+		allVideos,
+		channelTarget.channelId,
+		lang,
+		longVideos,
+		playlists,
+		shortVideos,
+		vlogVideos
+	]);
+	const activeVideoList = (0, import_react.useMemo)(() => {
+		let base = [];
+		if (activeTab === "all") base = allVideos;
+		else if (activeTab === "long_videos") base = longVideos;
+		else if (activeTab === "shorts") base = shortVideos;
+		else if (activeTab === "vlogs") base = vlogVideos;
+		return sortChannelVideos(base, sortOrder);
+	}, [
+		activeTab,
+		allVideos,
+		longVideos,
+		shortVideos,
+		sortOrder,
+		vlogVideos
+	]);
+	const handleOpenPlaylist = async (pl) => {
+		setSelectedPlaylist(pl);
+		if (pl.videos && pl.videos.length > 0) {
+			setPlaylistVideos(pl.videos);
+			setLoadingPlaylist(false);
+			return;
+		}
+		setLoadingPlaylist(true);
+		setPlaylistVideos([]);
+		try {
+			const items = await fetchYouTubePlaylistItems(pl.id);
+			setPlaylistVideos(items);
+		} finally {
+			setLoadingPlaylist(false);
+		}
+	};
+	const tabs = [
+		{
+			id: "all",
+			label: copy.channelTabAll,
+			count: allVideos.length,
+			icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-4 h-4 shrink-0" })
+		},
+		{
+			id: "long_videos",
+			label: copy.channelTabLongVideos,
+			count: longVideos.length,
+			icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Film, { className: "w-4 h-4 shrink-0" })
+		},
+		{
+			id: "shorts",
+			label: copy.channelTabShorts,
+			count: shortVideos.length,
+			icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Flame, { className: "w-4 h-4 shrink-0" })
+		},
+		{
+			id: "vlogs",
+			label: copy.channelTabVlogs,
+			count: vlogVideos.length,
+			icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-4 h-4 shrink-0" })
+		},
+		{
+			id: "playlists",
+			label: copy.channelTabPlaylists,
+			count: displayPlaylists.length,
+			icon: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ListVideo, { className: "w-4 h-4 shrink-0" })
+		}
+	];
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "min-h-screen bg-white dark:bg-[#0F0F0F] text-[#0F0F0F] dark:text-[#F1F1F1]",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+			className: "sticky top-header-safe z-20 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur-sm border-b border-[#E5E5E5] dark:border-[#272727]",
+			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "max-w-7xl mx-auto px-3 sm:px-6 h-12 flex items-center justify-between gap-3",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: onBack,
+						"aria-label": copy.channelBackPrevious,
+						className: "inline-flex items-center gap-2 min-h-[44px] -ml-2 px-3 rounded-xl text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] transition-colors whitespace-nowrap shrink-0 cursor-pointer",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-5 h-5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.channelBackPrevious })]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-sm font-bold text-[#0F0F0F] dark:text-[#F1F1F1] truncate flex-1 text-center sm:text-left",
+						children: resolvedTitle
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: onRefresh,
+						disabled: loading,
+						"aria-label": copy.refreshingFeed,
+						className: "inline-flex items-center justify-center min-w-[44px] min-h-[44px] -mr-2 rounded-xl text-[#606060] dark:text-[#AAAAAA] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] hover:text-[#0F0F0F] dark:hover:text-white transition-colors shrink-0 cursor-pointer disabled:opacity-50",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: `w-4 h-4 ${loading ? "animate-spin text-[#FF0000]" : ""}` })
+					})
+				]
+			})
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "max-w-7xl mx-auto",
+			children: [
+				resolvedBanner && !bannerFailed && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "px-3 sm:px-6 pt-4",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "w-full h-28 sm:h-44 lg:h-52 rounded-2xl overflow-hidden bg-[#F2F2F2] dark:bg-[#1E1E1E]",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+							src: resolvedBanner,
+							alt: resolvedTitle,
+							referrerPolicy: "no-referrer",
+							onError: () => setBannerFailed(true),
+							className: "w-full h-full object-cover"
+						})
+					})
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", {
+					className: "px-4 sm:px-6 pt-5 pb-4",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-col sm:flex-row sm:items-center justify-between gap-4",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-4 min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden bg-[#272727] text-white text-2xl font-bold flex items-center justify-center shrink-0 border border-[#E5E5E5] dark:border-[#303030]",
+								children: resolvedAvatar && !avatarFailed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+									src: resolvedAvatar,
+									alt: resolvedTitle,
+									referrerPolicy: "no-referrer",
+									onError: () => setAvatarFailed(true),
+									className: "w-full h-full object-cover"
+								}) : resolvedTitle.slice(0, 1).toUpperCase()
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "min-w-0 space-y-1",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+										className: "text-xl sm:text-2xl font-bold tracking-tight text-[#0F0F0F] dark:text-[#F1F1F1] truncate text-balance",
+										children: resolvedTitle
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA] tabular-nums",
+										children: [
+											resolvedSubscribers && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "font-medium text-[#0F0F0F] dark:text-[#E5E5E5]",
+												children: [
+													resolvedSubscribers,
+													" ",
+													copy.subscribersSuffix
+												]
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												"aria-hidden": "true",
+												children: "·"
+											})] }),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "font-medium text-[#0F0F0F] dark:text-[#E5E5E5]",
+												children: [
+													totalVideoCount.toLocaleString(),
+													" ",
+													copy.videosCount
+												]
+											}),
+											!loading && videos.length > 0 && videos.length < totalVideoCount && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												"aria-hidden": "true",
+												children: "·"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: lang === "km" ? `បានផ្ទុក ${videos.length.toLocaleString()}` : `${videos.length.toLocaleString()} loaded` })] })
+										]
+									}),
+									channelMeta?.description && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA] line-clamp-2 max-w-2xl",
+										children: channelMeta.description
+									})
+								]
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2 shrink-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: onToggleSubscribe,
+								"aria-pressed": isSubscribed,
+								className: `inline-flex items-center justify-center gap-2 min-h-[44px] px-5 rounded-full text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${isSubscribed ? "bg-[#F2F2F2] dark:bg-[#272727] text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F]" : "bg-[#0F0F0F] dark:bg-[#F1F1F1] text-white dark:text-[#0F0F0F] hover:opacity-90"}`,
+								children: [isSubscribed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserPlus, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isSubscribed ? copy.subscribed : copy.subscribe })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: onToggleNotifications,
+								"aria-label": copy.channelNotifyLabel,
+								"aria-pressed": notificationsEnabled,
+								title: notificationsEnabled ? copy.channelNotifyOn : copy.channelNotifyOff,
+								className: `inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full border transition-colors shrink-0 cursor-pointer ${notificationsEnabled ? "bg-[#FF0000] border-[#FF0000] text-white hover:bg-[#CC0000]" : "bg-[#F2F2F2] dark:bg-[#272727] border-transparent text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F]"}`,
+								children: notificationsEnabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellRing, { className: "w-5 h-5" }) : isSubscribed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-5 h-5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-5 h-5" })
+							})]
+						})]
+					})
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "border-b border-[#E5E5E5] dark:border-[#272727] px-3 sm:px-6",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "flex items-center justify-between gap-3",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("nav", {
+							role: "tablist",
+							"aria-label": copy.channelVideosTitle,
+							className: "flex items-center gap-1 overflow-x-auto no-scrollbar",
+							children: tabs.map((tab) => {
+								const isActive = activeTab === tab.id;
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									role: "tab",
+									"aria-selected": isActive,
+									onClick: () => {
+										setActiveTab(tab.id);
+										if (tab.id !== "playlists") setSelectedPlaylist(null);
+									},
+									className: `relative inline-flex items-center gap-2 min-h-[44px] px-3.5 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${isActive ? "text-[#0F0F0F] dark:text-white" : "text-[#606060] dark:text-[#AAAAAA] hover:text-[#0F0F0F] dark:hover:text-[#F1F1F1]"}`,
+									children: [
+										tab.icon,
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: tab.label }),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "text-xs font-medium opacity-70 tabular-nums",
+											children: [
+												"(",
+												tab.count,
+												")"
+											]
+										}),
+										isActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute bottom-0 inset-x-2 h-[2.5px] rounded-full bg-[#0F0F0F] dark:bg-white" })
+									]
+								}, tab.id);
+							})
+						})
+					})
+				}),
+				activeTab !== "playlists" && !loading && activeVideoList.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "px-4 sm:px-6 pt-4 flex items-center justify-between gap-3 flex-wrap",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "inline-flex items-center gap-1 p-1 rounded-xl bg-[#F2F2F2] dark:bg-[#1E1E1E]",
+						children: [
+							{
+								id: "latest",
+								label: copy.channelSortLatest
+							},
+							{
+								id: "popular",
+								label: copy.channelSortPopular
+							},
+							{
+								id: "oldest",
+								label: copy.channelSortOldest
+							}
+						].map((opt) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setSortOrder(opt.id),
+							className: `min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${sortOrder === opt.id ? "bg-white dark:bg-[#303030] text-[#0F0F0F] dark:text-white shadow-xs" : "text-[#606060] dark:text-[#AAAAAA] hover:text-[#0F0F0F] dark:hover:text-white"}`,
+							children: opt.label
+						}, opt.id))
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+						className: "text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums",
+						children: [
+							activeVideoList.length.toLocaleString(),
+							" ",
+							copy.videosCount
+						]
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "px-0 sm:px-6 pt-4 pb-12",
+					children: [loading ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-y-2 sm:gap-x-4 sm:gap-y-7",
+						children: Array.from({ length: 8 }).map((_, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "space-y-3",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "w-full aspect-video sm:rounded-xl bg-[#E5E5E5] dark:bg-[#272727] animate-pulse" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "px-3 sm:px-0 space-y-2 pb-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "h-4 rounded bg-[#E5E5E5] dark:bg-[#272727] animate-pulse w-5/6" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "h-3 rounded bg-[#E5E5E5] dark:bg-[#272727] animate-pulse w-1/2" })]
+							})]
+						}, i))
+					}) : activeTab === "playlists" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "px-3 sm:px-0 space-y-5",
+						children: selectedPlaylist ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "space-y-4",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-3 pb-3 border-b border-[#E5E5E5] dark:border-[#272727]",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-2 min-w-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											setSelectedPlaylist(null);
+											setPlaylistVideos([]);
+										},
+										className: "inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl bg-[#F2F2F2] dark:bg-[#272727] text-xs font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F] shrink-0 cursor-pointer",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.channelPlaylistBack })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+										className: "text-sm sm:text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1] truncate",
+										children: selectedPlaylist.title
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums shrink-0",
+									children: [
+										(playlistVideos.length || selectedPlaylist.videoCount).toLocaleString(),
+										" ",
+										copy.videosCount
+									]
+								})]
+							}), loadingPlaylist ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "py-12 flex items-center justify-center gap-2 text-sm text-[#606060] dark:text-[#AAAAAA]",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-5 h-5 animate-spin text-[#FF0000]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.channelLoadingPlaylist })]
+							}) : playlistVideos.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "py-12 text-center text-sm text-[#606060] dark:text-[#AAAAAA]",
+								children: copy.channelEmptyTab
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-y-2 sm:gap-x-4 sm:gap-y-7",
+								children: playlistVideos.map((vid) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoCard, {
+									lang,
+									video: vid,
+									isInWatchLater: watchLater.some((w) => w.videoId === vid.id),
+									onSelect: (selected) => isChannelShortVideo(selected) ? onOpenShort(selected.id, selected) : onWatchVideo(selected),
+									onToggleWatchLater,
+									onOpenPlaylistModal,
+									onShare
+								}, vid.id))
+							})]
+						}) : displayPlaylists.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "py-14 text-center text-sm text-[#606060] dark:text-[#AAAAAA]",
+							children: copy.channelEmptyTab
+						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4",
+							children: displayPlaylists.map((pl) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => void handleOpenPlaylist(pl),
+								className: "group text-left rounded-2xl overflow-hidden bg-white dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] hover:border-[#CCCCCC] dark:hover:border-[#3F3F3F] transition-colors cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "relative aspect-video bg-[#1E1E1E] overflow-hidden",
+									children: [pl.thumbnailUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+										src: pl.thumbnailUrl,
+										alt: pl.title,
+										loading: "lazy",
+										referrerPolicy: "no-referrer",
+										className: "w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "w-full h-full flex items-center justify-center text-[#AAAAAA]",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ListVideo, { className: "w-10 h-10" })
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-3 py-2 flex items-center justify-between text-white text-xs font-semibold tabular-nums",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "inline-flex items-center gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ListVideo, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+												pl.videoCount.toLocaleString(),
+												" ",
+												copy.videosCount
+											] })]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-3.5 h-3.5 fill-current opacity-90" })]
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "p-3.5 space-y-1",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+										className: "text-sm font-bold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2",
+										children: pl.title
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-xs text-[#606060] dark:text-[#AAAAAA]",
+										children: resolvedTitle
+									})]
+								})]
+							}, pl.id))
+						})
+					}) : activeVideoList.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "py-16 px-4 text-center space-y-4",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-sm text-[#606060] dark:text-[#AAAAAA]",
+							children: copy.channelEmptyTab
+						}), hasMore && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: onLoadMore,
+							disabled: loadingMore,
+							className: "inline-flex items-center gap-2 min-h-[44px] px-5 rounded-full bg-[#F2F2F2] dark:bg-[#272727] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F] text-xs font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] cursor-pointer disabled:opacity-60",
+							children: [loadingMore && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-4 h-4 animate-spin text-[#FF0000]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.channelLoadAllMore })]
+						})]
+					}) : activeTab === "shorts" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "px-3 sm:px-0 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3",
+						children: activeVideoList.map((shortVideo) => {
+							const shortTitle = lang === "km" && shortVideo.titleKm ? shortVideo.titleKm : shortVideo.title;
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => onOpenShort(shortVideo.id, shortVideo),
+								className: "group relative w-full aspect-[9/16] rounded-xl overflow-hidden bg-[#181818] text-left cursor-pointer",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+										src: shortVideo.thumbnailUrl,
+										alt: shortTitle,
+										loading: "lazy",
+										referrerPolicy: "no-referrer",
+										className: "w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "absolute bottom-2.5 inset-x-2.5 space-y-0.5 text-white",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "text-xs font-semibold leading-snug line-clamp-2 drop-shadow",
+											children: shortTitle
+										}), shortVideo.viewCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+											className: "text-[11px] text-white/80 tabular-nums",
+											children: [
+												formatCompactNumber(shortVideo.viewCount),
+												" ",
+												copy.views
+											]
+										})]
+									})
+								]
+							}, shortVideo.id);
+						})
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-y-2 sm:gap-x-4 sm:gap-y-7",
+						children: activeVideoList.map((video) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoCard, {
+							lang,
+							video,
+							isInWatchLater: watchLater.some((w) => w.videoId === video.id),
+							onSelect: (selected) => isChannelShortVideo(selected) ? onOpenShort(selected.id, selected) : onWatchVideo(selected),
+							onToggleWatchLater,
+							onOpenPlaylistModal,
+							onShare
+						}, video.id))
+					}), !loading && activeTab !== "playlists" && (hasMore || loadingMore) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						ref: sentinelRef,
+						className: "pt-8 pb-4 flex items-center justify-center",
+						children: loadingMore ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "inline-flex items-center gap-2 text-xs font-medium text-[#606060] dark:text-[#AAAAAA]",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-4 h-4 animate-spin text-[#FF0000]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.loadingMoreVideos })]
+						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: onLoadMore,
+							className: "inline-flex items-center gap-2 min-h-[44px] px-5 rounded-full bg-[#F2F2F2] dark:bg-[#272727] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F] text-xs font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.channelLoadAllMore })
+						})
+					})]
+				})
+			]
+		})]
+	});
+};
+// src/components/FlagIcon.tsx
+/**
+* Full-bleed inline SVG national flag icons designed to fill 100% of their button
+* container edge-to-edge with zero inner padding/spacing, matching the header logo badge.
+*/
+var FlagIcon = ({ lang, className = "w-full h-full" }) => {
+	if (lang === "km") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+		viewBox: "0 0 36 24",
+		preserveAspectRatio: "none",
+		"aria-hidden": "true",
+		className: `${className} block shrink-0`,
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				width: "36",
+				height: "24",
+				fill: "#032EA1"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				y: "6",
+				width: "36",
+				height: "12",
+				fill: "#E00025"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", {
+				fill: "#FFFFFF",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+						x: "10.2",
+						y: "15.3",
+						width: "15.6",
+						height: "1.5",
+						rx: "0.2"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+						x: "11.4",
+						y: "13.5",
+						width: "13.2",
+						height: "1.9"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+						x: "12.8",
+						y: "11.5",
+						width: "10.4",
+						height: "2.1"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M13 11.5 L14.3 8.5 L15.6 11.5 Z" }),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M16.1 11.5 L18 6.9 L19.9 11.5 Z" }),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M20.4 11.5 L21.7 8.5 L23 11.5 Z" })
+				]
+			})
+		]
+	});
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+		viewBox: "0 0 36 24",
+		preserveAspectRatio: "none",
+		"aria-hidden": "true",
+		className: `${className} block shrink-0`,
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				width: "36",
+				height: "24",
+				fill: "#FFFFFF"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				y: "0",
+				width: "36",
+				height: "1.85",
+				fill: "#B22234"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				y: "3.7",
+				width: "36",
+				height: "1.85",
+				fill: "#B22234"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				y: "7.4",
+				width: "36",
+				height: "1.85",
+				fill: "#B22234"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				y: "11.1",
+				width: "36",
+				height: "1.85",
+				fill: "#B22234"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				y: "14.8",
+				width: "36",
+				height: "1.85",
+				fill: "#B22234"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				y: "18.5",
+				width: "36",
+				height: "1.85",
+				fill: "#B22234"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				y: "22.15",
+				width: "36",
+				height: "1.85",
+				fill: "#B22234"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+				width: "15.6",
+				height: "12.95",
+				fill: "#3C3B6E"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", {
+				fill: "#FFFFFF",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "2.6",
+						cy: "2.2",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "6.0",
+						cy: "2.2",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "9.4",
+						cy: "2.2",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "12.8",
+						cy: "2.2",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "4.3",
+						cy: "4.4",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "7.7",
+						cy: "4.4",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "11.1",
+						cy: "4.4",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "2.6",
+						cy: "6.6",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "6.0",
+						cy: "6.6",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "9.4",
+						cy: "6.6",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "12.8",
+						cy: "6.6",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "4.3",
+						cy: "8.8",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "7.7",
+						cy: "8.8",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "11.1",
+						cy: "8.8",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "2.6",
+						cy: "11.0",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "6.0",
+						cy: "11.0",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "9.4",
+						cy: "11.0",
+						r: "0.85"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: "12.8",
+						cy: "11.0",
+						r: "0.85"
+					})
+				]
+			})
+		]
+	});
+};
+/**
+* Single full-size edge-to-edge national flag toggle button (w-8 h-6 rounded-lg,
+* zero padding or spacing, matching the header YouTube logo badge).
+* Clicking directly toggles between Khmer (Cambodia flag) and English (US flag).
+*/
+var LanguageFlagSwitch = ({ lang, onSelect }) => {
+	const nextLang = lang === "km" ? "en" : "km";
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+		type: "button",
+		onClick: () => onSelect(nextLang),
+		"aria-label": lang === "km" ? "ភាសាខ្មែរ → English" : "English → ភាសាខ្មែរ",
+		title: lang === "km" ? "ភាសាខ្មែរ → English" : "English → ភាសាខ្មែរ",
+		className: "w-8 h-6 p-0 m-0 border-0 rounded-lg overflow-hidden block shrink-0 shadow-xs hover:opacity-90 active:scale-95 transition-all cursor-pointer",
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FlagIcon, {
+			lang,
+			className: "w-full h-full block"
+		})
+	});
+};
+// src/hooks/usePWAInstall.ts
+function detectIOSDevice() {
+	if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+	const ua = navigator.userAgent || "";
+	const isClassicIOS = /iPhone|iPad|iPod/i.test(ua);
+	const isIPadOSDesktopUA = /Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === "number" && navigator.maxTouchPoints > 1;
+	return isClassicIOS || isIPadOSDesktopUA;
+}
+function detectIOSSafari() {
+	if (!detectIOSDevice()) return false;
+	if (isNativeOrWebViewEnvironment()) return false;
+	const ua = navigator.userAgent || "";
+	return /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/i.test(ua);
+}
+function usePWAInstall() {
+	const [deferredPrompt, setDeferredPrompt] = (0, import_react.useState)(null);
+	const [isInstalled, setIsInstalled] = (0, import_react.useState)(false);
+	const [isIOS, setIsIOS] = (0, import_react.useState)(false);
+	const [isIOSSafari, setIsIOSSafari] = (0, import_react.useState)(false);
+	(0, import_react.useEffect)(() => {
+		const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+		const isNative = isNativeOrWebViewEnvironment();
+		setIsInstalled(isStandalone || isNative);
+		setIsIOS(detectIOSDevice());
+		setIsIOSSafari(detectIOSSafari() && !isStandalone && !isNative);
+		const handleBeforeInstallPrompt = (e) => {
+			e.preventDefault();
+			setDeferredPrompt(e);
+		};
+		const handleAppInstalled = () => {
+			setIsInstalled(true);
+			setIsIOSSafari(false);
+			setDeferredPrompt(null);
+		};
+		window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+		window.addEventListener("appinstalled", handleAppInstalled);
+		return () => {
+			window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+			window.removeEventListener("appinstalled", handleAppInstalled);
+		};
+	}, []);
+	const install = async () => {
+		if (!deferredPrompt) return false;
+		await deferredPrompt.prompt();
+		const { outcome } = await deferredPrompt.userChoice;
+		if (outcome === "accepted") {
+			setIsInstalled(true);
+			setDeferredPrompt(null);
+			return true;
+		}
+		return false;
+	};
+	return {
+		isInstallable: Boolean(deferredPrompt),
+		isInstalled,
+		isIOS,
+		isIOSSafari,
+		install
+	};
+}
+// src/components/DownloadApkButton.tsx
+var REPO_SLUG_REGEX = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
+var DEFAULT_RELEASE_REPO = "mrryoutchengdev/camtubeapp";
+function resolveReleaseRepo() {
+	const envRepo = "mrryoutchengdev/camtubeapp".trim().replace(/\/+$/, "").replace(/\.git$/i, "");
+	if (REPO_SLUG_REGEX.test(envRepo)) return envRepo;
+	return DEFAULT_RELEASE_REPO;
+}
+var cachedReleaseAssets = null;
+var releaseFetchPromise = null;
+function buildDefaultReleaseAssets(repoSlug) {
+	const [owner, repo] = repoSlug.split("/");
+	const base = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`;
+	return {
+		androidApk: `${base}/download/camtube-debug.apk`,
+		windowsExe: base,
+		macDmg: base
+	};
+}
+async function resolveLatestReleaseAssets() {
+	if (cachedReleaseAssets) return cachedReleaseAssets;
+	const repoSlug = resolveReleaseRepo();
+	const defaults = buildDefaultReleaseAssets(repoSlug);
+	if (releaseFetchPromise) return releaseFetchPromise;
+	const [owner, repo] = repoSlug.split("/");
+	const apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`;
+	releaseFetchPromise = fetch(apiUrl, {
+		headers: { Accept: "application/vnd.github+json" },
+		signal: AbortSignal.timeout(4500)
+	}).then(async (res) => {
+		if (!res.ok) return defaults;
+		const data = await res.json();
+		const assets = Array.isArray(data.assets) ? data.assets : [];
+		const pick = (matcher) => {
+			return assets.find((a) => typeof a.name === "string" && typeof a.browser_download_url === "string" && matcher(a.name.toLowerCase()))?.browser_download_url ?? null;
+		};
+		const resolved = {
+			androidApk: pick((n) => n.endsWith(".apk") && !n.includes("debug")) || pick((n) => n.endsWith(".apk")) || defaults.androidApk,
+			windowsExe: pick((n) => n.endsWith(".exe")) || pick((n) => n.endsWith(".msi")) || defaults.windowsExe,
+			macDmg: pick((n) => n.endsWith(".dmg")) || pick((n) => n.endsWith(".pkg")) || defaults.macDmg
+		};
+		cachedReleaseAssets = resolved;
+		return resolved;
+	}).catch(() => defaults);
+	return releaseFetchPromise;
+}
+/**
+* Unified multi-platform app download suite (Android APK, PWA, Windows, Mac)
+* with all technical repository configuration hidden from end users.
+*/
+var AppDownloadSuite = ({ lang }) => {
+	const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+	const [showPwaGuide, setShowPwaGuide] = (0, import_react.useState)(false);
+	const [assets, setAssets] = (0, import_react.useState)(() => buildDefaultReleaseAssets(resolveReleaseRepo()));
+	(0, import_react.useEffect)(() => {
+		let active = true;
+		resolveLatestReleaseAssets().then((resolved) => {
+			if (active) setAssets(resolved);
+		});
+		return () => {
+			active = false;
+		};
+	}, []);
+	const handlePwaClick = () => {
+		if (isInstalled) return;
+		if (isInstallable) install();
+		else setShowPwaGuide(true);
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+				href: assets.androidApk,
+				target: "_blank",
+				rel: "noopener noreferrer",
+				className: "group flex items-center justify-between gap-3 min-h-[54px] px-3.5 py-2.5 rounded-xl bg-[#FF0000] hover:bg-[#CC0000] text-white transition-colors cursor-pointer",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+					className: "flex items-center gap-3 min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smartphone, { className: "w-4 h-4" })
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "min-w-0 text-left",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block text-xs sm:text-sm font-semibold leading-tight truncate",
+							children: "Android OS APK"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block text-[11px] text-white/80 leading-tight mt-0.5 truncate",
+							children: lang === "km" ? "ទូរស័ព្ទ និងថេប្លេត" : "Phone & Tablet (.apk)"
+						})]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0 opacity-90 group-hover:translate-y-0.5 transition-transform" })]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				onClick: handlePwaClick,
+				disabled: isInstalled,
+				className: `group flex items-center justify-between gap-3 min-h-[54px] px-3.5 py-2.5 rounded-xl border transition-colors text-left ${isInstalled ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 cursor-default" : "border-[#DCDCDC] dark:border-[#333333] bg-white dark:bg-[#222222] hover:bg-[#EAEAEA] dark:hover:bg-[#2D2D2D] text-[#0F0F0F] dark:text-[#F1F1F1] cursor-pointer"}`,
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+					className: "flex items-center gap-3 min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: `w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${isInstalled ? "bg-emerald-500/20 text-emerald-600 dark:text-emerald-300" : "bg-[#F2F2F2] dark:bg-[#303030] text-[#0F0F0F] dark:text-[#F1F1F1]"}`,
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Globe, { className: "w-4 h-4" })
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block text-xs sm:text-sm font-semibold leading-tight truncate",
+							children: lang === "km" ? "កម្មវិធីវេប (PWA)" : "Web App (PWA)"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block text-[11px] text-[#606060] dark:text-[#AAAAAA] leading-tight mt-0.5 truncate",
+							children: isInstalled ? lang === "km" ? "បានដំឡើងរួចហើយ" : "Installed" : lang === "km" ? "iOS, Android & កុំព្យូទ័រ" : "iOS, Android & Browser"
+						})]
+					})]
+				}), isInstalled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0 text-[#606060] dark:text-[#AAAAAA] group-hover:translate-y-0.5 transition-transform" })]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+				href: assets.windowsExe,
+				target: "_blank",
+				rel: "noopener noreferrer",
+				className: "group flex items-center justify-between gap-3 min-h-[54px] px-3.5 py-2.5 rounded-xl border border-[#DCDCDC] dark:border-[#333333] bg-white dark:bg-[#222222] hover:bg-[#EAEAEA] dark:hover:bg-[#2D2D2D] text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+					className: "flex items-center gap-3 min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "w-8 h-8 rounded-lg bg-[#F2F2F2] dark:bg-[#303030] flex items-center justify-center shrink-0",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Monitor, { className: "w-4 h-4" })
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "min-w-0 text-left",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block text-xs sm:text-sm font-semibold leading-tight truncate",
+							children: "Windows"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block text-[11px] text-[#606060] dark:text-[#AAAAAA] leading-tight mt-0.5 truncate",
+							children: lang === "km" ? "កុំព្យូទ័រ Windows (.exe)" : "Desktop Installer (.exe)"
+						})]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0 text-[#606060] dark:text-[#AAAAAA] group-hover:translate-y-0.5 transition-transform" })]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+				href: assets.macDmg,
+				target: "_blank",
+				rel: "noopener noreferrer",
+				className: "group flex items-center justify-between gap-3 min-h-[54px] px-3.5 py-2.5 rounded-xl border border-[#DCDCDC] dark:border-[#333333] bg-white dark:bg-[#222222] hover:bg-[#EAEAEA] dark:hover:bg-[#2D2D2D] text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+					className: "flex items-center gap-3 min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "w-8 h-8 rounded-lg bg-[#F2F2F2] dark:bg-[#303030] flex items-center justify-center shrink-0",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Laptop, { className: "w-4 h-4" })
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "min-w-0 text-left",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block text-xs sm:text-sm font-semibold leading-tight truncate",
+							children: "Mac"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block text-[11px] text-[#606060] dark:text-[#AAAAAA] leading-tight mt-0.5 truncate",
+							children: lang === "km" ? "កុំព្យូទ័រ macOS (.dmg)" : "macOS Installer (.dmg)"
+						})]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0 text-[#606060] dark:text-[#AAAAAA] group-hover:translate-y-0.5 transition-transform" })]
+			})
+		]
+	}), showPwaGuide && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		role: "dialog",
+		"aria-modal": "true",
+		className: "fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4",
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "w-full max-w-md rounded-2xl border border-[#E5E5E5] dark:border-[#3F3F3F] bg-white dark:bg-[#212121] p-6 shadow-2xl",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between gap-4",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+						className: "text-base font-semibold text-[#0F0F0F] dark:text-[#F1F1F1]",
+						children: lang === "km" ? "ដំឡើង CamTube ជាកម្មវិធីវេប (PWA)" : "Install CamTube Web App (PWA)"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setShowPwaGuide(false),
+						"aria-label": "Close",
+						className: "min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#606060] dark:text-[#AAAAAA] hover:bg-[#F2F2F2] dark:hover:bg-[#3F3F3F] cursor-pointer",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-4 h-4" })
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "mt-4 space-y-3 text-sm text-[#606060] dark:text-[#CCCCCC] leading-relaxed",
+					children: isIOS ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "១. ចុចប៊ូតុង Share នៅខាងក្រោមកម្មវិធី Safari។" : "1. Tap the Share button in the Safari toolbar." }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "២. រំកិលចុះក្រោម រួចចុច \"Add to Home Screen\" ដើម្បីដំឡើងជាកម្មវិធីពេញអេក្រង់។" : "2. Scroll down and tap \"Add to Home Screen\" to launch CamTube in standalone mode." })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "• លើ Chrome / Edge (កុំព្យូទ័រ ឬ Android)៖ ចុចរូបតំណាង Install នៅលើរបារអាសយដ្ឋាន ឬជ្រើស \"Install app\" ក្នុងម៉ឺនុយ។" : "• On Chrome / Edge (Desktop or Android): Click the Install icon in the address bar or choose \"Install app\" from the browser menu." }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "• លើ iPhone / iPad (Safari)៖ ចុច Share → Add to Home Screen។" : "• On iPhone / iPad (Safari): Tap Share → Add to Home Screen." })] })
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: () => setShowPwaGuide(false),
+					className: "mt-5 w-full min-h-[44px] rounded-xl bg-[#0F0F0F] dark:bg-[#F1F1F1] text-white dark:text-[#0F0F0F] text-sm font-medium hover:opacity-90 transition-opacity cursor-pointer",
+					children: lang === "km" ? "យល់ព្រម" : "Got it"
+				})
+			]
+		})
+	})] });
+};
+// src/components/LibraryView.tsx
+var LibraryView = ({ lang, darkMode, autoPlay, backgroundPlay, watchHistory, watchLater, interactions, knownVideos, onWatchVideo, onRemoveHistoryItem, onClearHistory, onRemoveWatchLater, onToggleAutoPlay, onToggleBackgroundPlay, onToggleDarkMode, onToggleLanguage }) => {
+	const copy = t(lang);
+	const likedVideos = Object.values(interactions).filter((item) => item.rating === "like").map((rec) => {
+		const matched = knownVideos.find((v) => v.id === rec.videoId);
+		if (matched) return matched;
+		const matchedHistory = watchHistory.find((h) => h.videoId === rec.videoId);
+		const matchedWL = watchLater.find((w) => w.videoId === rec.videoId);
+		return {
+			id: rec.videoId,
+			title: rec.videoTitle || matchedHistory?.title || matchedWL?.title || "Video",
+			titleKm: rec.videoTitle || matchedHistory?.title || matchedWL?.title || "Video",
+			description: "",
+			descriptionKm: "",
+			channelId: rec.channelId || matchedHistory?.channelId || "UC_unknown",
+			channelTitle: matchedHistory?.channelTitle || matchedWL?.channelTitle || "CamTube",
+			channelAvatarUrl: `https://i.ytimg.com/vi/${rec.videoId}/default.jpg`,
+			uploadsPlaylistId: rec.channelId?.startsWith("UC") ? `UU${rec.channelId.slice(2)}` : rec.channelId || "",
+			subscriberCount: "",
+			thumbnailUrl: matchedHistory?.thumbnailUrl || matchedWL?.thumbnailUrl || `https://i.ytimg.com/vi/${rec.videoId}/hqdefault.jpg`,
+			publishedAt: (/* @__PURE__ */ new Date()).toISOString(),
+			duration: matchedHistory?.duration || matchedWL?.duration || "",
+			viewCount: 0,
+			likeCount: 1,
+			category: "music",
+			madeForKids: false,
+			tags: []
+		};
+	});
+	const toPlayableVideo = (item) => {
+		const matched = knownVideos.find((v) => v.id === item.videoId);
+		if (matched) return matched;
+		return {
+			id: item.videoId,
+			title: item.title,
+			titleKm: item.title,
+			description: "",
+			descriptionKm: "",
+			channelId: item.channelId,
+			channelTitle: item.channelTitle,
+			channelAvatarUrl: item.thumbnailUrl,
+			uploadsPlaylistId: item.channelId.startsWith("UC") ? `UU${item.channelId.slice(2)}` : item.channelId,
+			subscriberCount: "",
+			thumbnailUrl: item.thumbnailUrl,
+			publishedAt: item.timestamp,
+			duration: item.duration,
+			viewCount: 0,
+			likeCount: 0,
+			category: "music",
+			madeForKids: false,
+			tags: []
+		};
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "max-w-5xl mx-auto px-4 sm:px-6 py-5 pb-10 space-y-7",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "space-y-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between gap-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2.5",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(History, { className: "w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+								className: "text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
+								children: copy.watchHistoryTitle
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums",
+								children: watchHistory.length
+							})
+						]
+					}), watchHistory.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: onClearHistory,
+						className: "inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full bg-[#F2F2F2] dark:bg-[#272727] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F] text-xs font-medium text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.clearHistory })]
+					})]
+				}), watchHistory.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+					className: "rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]",
+					children: copy.emptyHistory
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "flex gap-3.5 overflow-x-auto no-scrollbar pb-2",
+					children: watchHistory.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "relative w-44 sm:w-52 shrink-0 group",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => onWatchVideo(toPlayableVideo({
+								videoId: item.videoId,
+								title: item.title,
+								channelId: item.channelId,
+								channelTitle: item.channelTitle,
+								thumbnailUrl: item.thumbnailUrl,
+								duration: item.duration,
+								timestamp: item.watchedAt
+							})),
+							className: "w-full text-left cursor-pointer",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoThumbnail, {
+									src: item.thumbnailUrl,
+									alt: item.title,
+									duration: item.duration,
+									className: "w-full aspect-video rounded-xl"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug",
+									children: item.title
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate",
+									children: item.channelTitle
+								})
+							]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							"aria-label": "Remove",
+							onClick: () => onRemoveHistoryItem(item.videoId),
+							className: "absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/75 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-3.5 h-3.5" })
+						})]
+					}, item.id))
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "space-y-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-2.5",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" }),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							className: "text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
+							children: copy.watchLaterTitle
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums",
+							children: watchLater.length
+						})
+					]
+				}), watchLater.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+					className: "rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]",
+					children: copy.emptyWatchLater
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "flex gap-3.5 overflow-x-auto no-scrollbar pb-2",
+					children: watchLater.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "relative w-44 sm:w-52 shrink-0 group",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => onWatchVideo(toPlayableVideo({
+								videoId: item.videoId,
+								title: item.title,
+								channelId: item.channelId,
+								channelTitle: item.channelTitle,
+								thumbnailUrl: item.thumbnailUrl,
+								duration: item.duration,
+								timestamp: item.addedAt
+							})),
+							className: "w-full text-left cursor-pointer",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoThumbnail, {
+									src: item.thumbnailUrl,
+									alt: item.title,
+									duration: item.duration,
+									className: "w-full aspect-video rounded-xl"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug",
+									children: item.title
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate",
+									children: item.channelTitle
+								})
+							]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							"aria-label": copy.removeWatchLater,
+							onClick: () => onRemoveWatchLater(item.videoId),
+							className: "absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/75 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-3.5 h-3.5" })
+						})]
+					}, item.id))
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "space-y-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-2.5",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ThumbsUp, { className: "w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" }),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							className: "text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
+							children: copy.likedVideosTitle
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums",
+							children: likedVideos.length
+						})
+					]
+				}), likedVideos.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+					className: "rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]",
+					children: copy.emptyLikedVideos
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "flex gap-3.5 overflow-x-auto no-scrollbar pb-2",
+					children: likedVideos.map((video) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => onWatchVideo(video),
+						className: "w-44 sm:w-52 shrink-0 text-left group cursor-pointer",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoThumbnail, {
+								src: video.thumbnailUrl,
+								alt: lang === "km" && video.titleKm ? video.titleKm : video.title,
+								duration: video.duration,
+								className: "w-full aspect-video rounded-xl"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug",
+								children: lang === "km" && video.titleKm ? video.titleKm : video.title
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate",
+								children: video.channelTitle
+							})
+						]
+					}, video.id))
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "grid grid-cols-1 md:grid-cols-2 gap-5 pt-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+					className: "rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] p-5 space-y-4",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Settings, { className: "w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							className: "text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
+							children: copy.settingsTitle
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "divide-y divide-[#E5E5E5] dark:divide-[#272727]",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								role: "switch",
+								"aria-checked": autoPlay,
+								onClick: onToggleAutoPlay,
+								className: "w-full min-h-[48px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "inline-flex items-center gap-3 text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1]",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CirclePlay, { className: "w-4 h-4 text-[#606060] dark:text-[#AAAAAA]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.autoPlay })]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "inline-flex items-center gap-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-xs text-[#606060] dark:text-[#AAAAAA]",
+										children: autoPlay ? copy.autoPlayOn : copy.autoPlayOff
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										"aria-hidden": "true",
+										className: `relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${autoPlay ? "bg-[#FF0000]" : "bg-[#CCCCCC] dark:bg-[#3F3F3F]"}`,
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${autoPlay ? "translate-x-4.5" : "translate-x-1"}` })
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								role: "switch",
+								"aria-checked": backgroundPlay,
+								onClick: onToggleBackgroundPlay,
+								className: "w-full min-h-[48px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "inline-flex items-center gap-3 text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1]",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Headphones, { className: "w-4 h-4 text-[#606060] dark:text-[#AAAAAA]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.backgroundPlay })]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "inline-flex items-center gap-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-xs text-[#606060] dark:text-[#AAAAAA]",
+										children: backgroundPlay ? copy.autoPlayOn : copy.autoPlayOff
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										"aria-hidden": "true",
+										className: `relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${backgroundPlay ? "bg-[#FF0000]" : "bg-[#CCCCCC] dark:bg-[#3F3F3F]"}`,
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${backgroundPlay ? "translate-x-4.5" : "translate-x-1"}` })
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								role: "switch",
+								"aria-checked": darkMode,
+								onClick: onToggleDarkMode,
+								className: "w-full min-h-[48px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "inline-flex items-center gap-3 text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1]",
+									children: [darkMode ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Moon, { className: "w-4 h-4 text-[#AAAAAA]" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sun, { className: "w-4 h-4 text-[#606060]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.darkModeLabel })]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									"aria-hidden": "true",
+									className: `relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${darkMode ? "bg-[#FF0000]" : "bg-[#CCCCCC] dark:bg-[#3F3F3F]"}`,
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${darkMode ? "translate-x-4.5" : "translate-x-1"}` })
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "w-full min-h-[48px] py-2.5 flex items-center justify-between gap-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "inline-flex items-center gap-3 text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1]",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Globe, { className: "w-4 h-4 text-[#606060] dark:text-[#AAAAAA]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.languageLabel })]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LanguageFlagSwitch, {
+									lang,
+									onSelect: (nextLang) => {
+										if (nextLang !== lang) onToggleLanguage();
+									}
+								})]
+							})
+						]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+					className: "rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] p-5 flex flex-col justify-between gap-4",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "space-y-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smartphone, { className: "w-5 h-5 text-[#FF0000]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+								className: "text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
+								children: lang === "km" ? "ទាញយកកម្មវិធី CamTube" : "Download CamTube"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA] leading-relaxed",
+							children: lang === "km" ? "ទាញយក និងដំឡើង CamTube លើគ្រប់ឧបករណ៍របស់អ្នក — Android APK, កម្មវិធីវេប (PWA), Windows និង Mac។" : "Download and install CamTube on all your devices — Android APK, PWA, Windows, and Mac."
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AppDownloadSuite, { lang })]
+				})]
+			})
+		]
+	});
+};
+// src/hooks/useOnlineStatus.ts
+function useOnlineStatus() {
+	const [isOnline, setIsOnline] = (0, import_react.useState)(typeof navigator !== "undefined" ? navigator.onLine : true);
+	(0, import_react.useEffect)(() => {
+		const handleOnline = () => setIsOnline(true);
+		const handleOffline = () => setIsOnline(false);
+		window.addEventListener("online", handleOnline);
+		window.addEventListener("offline", handleOffline);
+		return () => {
+			window.removeEventListener("online", handleOnline);
+			window.removeEventListener("offline", handleOffline);
+		};
+	}, []);
+	return isOnline;
+}
+// src/components/PWAInstallButton.tsx
+var PWAInstallButton = ({ lang, alwaysShowGuide = false }) => {
+	const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+	const [showGuideModal, setShowGuideModal] = (0, import_react.useState)(false);
+	const copy = t(lang);
+	if (isInstalled) return null;
+	if (isInstallable) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+		type: "button",
+		onClick: () => void install(),
+		className: "inline-flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-lg bg-[#0F0F0F] dark:bg-[#F1F1F1] text-white dark:text-[#0F0F0F] text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.installApp })]
+	});
+	if (isIOS || alwaysShowGuide) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+		type: "button",
+		onClick: () => setShowGuideModal(true),
+		className: "inline-flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-lg border border-[#D9D9D9] dark:border-[#3F3F3F] text-[#0F0F0F] dark:text-[#F1F1F1] text-xs font-medium hover:bg-[#E5E5E5] dark:hover:bg-[#272727] transition-colors whitespace-nowrap shrink-0 cursor-pointer",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smartphone, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isIOS ? copy.installIOS : copy.installApp })]
+	}), showGuideModal && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		className: "fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4",
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "w-full max-w-md rounded-2xl border border-[#E5E5E5] dark:border-[#3F3F3F] bg-white dark:bg-[#212121] p-6",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between gap-4",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+						className: "text-base font-semibold text-[#0F0F0F] dark:text-[#F1F1F1]",
+						children: lang === "km" ? "ដំឡើង CamTube លើទូរស័ព្ទ និងកុំព្យូទ័រ" : "Install CamTube on Mobile & Desktop"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setShowGuideModal(false),
+						"aria-label": "Close",
+						className: "min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#606060] dark:text-[#AAAAAA] hover:bg-[#F2F2F2] dark:hover:bg-[#3F3F3F] cursor-pointer",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-4 h-4" })
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "mt-4 space-y-3 text-sm text-[#606060] dark:text-[#CCCCCC] leading-relaxed",
+					children: isIOS ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "១. ចុចប៊ូតុង Share នៅខាងក្រោមកម្មវិធី Safari។" : "1. Tap the Share button in the Safari toolbar." }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "២. រំកិលចុះក្រោម រួចចុច \"Add to Home Screen\" ដើម្បីដំឡើងជាកម្មវិធីពេញអេក្រង់។" : "2. Scroll down and tap \"Add to Home Screen\" to launch CamTube in standalone mode." })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "• លើ Chrome / Edge (កុំព្យូទ័រ ឬ Android)៖ ចុចរូបតំណាង Install នៅលើរបារអាសយដ្ឋាន ឬម៉ឺនុយ \"Install app\"។" : "• On Chrome / Edge (Desktop or Android): Click the Install icon in the address bar or choose \"Install app\" from the browser menu." }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lang === "km" ? "• លើ iPhone / iPad (Safari)៖ ចុច Share → Add to Home Screen។" : "• On iPhone / iPad (Safari): Tap Share → Add to Home Screen." })] })
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: () => setShowGuideModal(false),
+					className: "mt-5 w-full min-h-[44px] rounded-xl bg-[#0F0F0F] dark:bg-[#F1F1F1] text-white dark:text-[#0F0F0F] text-sm font-medium hover:opacity-90 transition-opacity cursor-pointer",
+					children: lang === "km" ? "យល់ព្រម" : "Got it"
+				})
+			]
+		})
+	})] });
+	return null;
+};
+var OfflineIndicator = ({ lang, onSyncComplete }) => {
+	const isOnline = useOnlineStatus();
+	const [queue, setQueue] = (0, import_react.useState)(() => getOfflineQueueSnapshot());
+	const copy = t(lang);
+	(0, import_react.useEffect)(() => {
+		return subscribeOfflineQueue(setQueue);
+	}, []);
+	if (isOnline && queue.pendingCount === 0 && !queue.isSyncing) return null;
+	const handleManualSync = async () => {
+		const result = await flushOfflineQueue();
+		if (result.syncedCount > 0 && onSyncComplete) onSyncComplete(result.syncedCount);
+	};
+	if (isOnline && queue.isSyncing) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		role: "status",
+		className: "fixed bottom-20 lg:bottom-5 left-4 z-50 flex items-center gap-2 rounded-xl bg-[#212121] dark:bg-[#F1F1F1] px-3.5 py-2 text-xs font-medium text-white dark:text-[#0F0F0F] shadow-lg",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "w-4 h-4 shrink-0 animate-spin text-[#FF0000]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+			copy.offlineSyncing,
+			" (",
+			queue.pendingCount,
+			")"
+		] })]
+	});
+	if (isOnline && queue.pendingCount > 0) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		role: "status",
+		className: "fixed bottom-20 lg:bottom-5 left-4 z-50 flex items-center gap-2.5 rounded-xl bg-[#212121] dark:bg-[#272727] border border-white/10 px-3.5 py-2 text-xs font-medium text-white shadow-lg",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "w-4 h-4 shrink-0 text-amber-400" }),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+				queue.pendingCount,
+				" ",
+				copy.offlineQueuedCount
+			] }),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+				type: "button",
+				onClick: () => void handleManualSync(),
+				className: "ml-1 px-2.5 py-1 rounded-full bg-[#FF0000] hover:bg-[#CC0000] text-white text-[11px] font-semibold transition-colors cursor-pointer",
+				children: copy.offlineSyncNow
+			})
+		]
+	});
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		role: "status",
+		className: "fixed bottom-20 lg:bottom-5 left-4 z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-medium text-white shadow-lg",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(WifiOff, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [copy.offlineNotice, queue.pendingCount > 0 ? ` (${queue.pendingCount} ${copy.offlineQueuedCount})` : ""] })]
+	});
+};
 // src/components/ConfirmDialog.tsx
 var ConfirmDialog = ({ open, title, message, confirmLabel, cancelLabel, danger = true, loading = false, onConfirm, onCancel }) => {
 	if (!open) return null;
@@ -52452,7 +53870,7 @@ var PlaylistsView = ({ lang, userKey, playlists, onRefreshLocalState, onWatchVid
 	const [deleteTarget, setDeleteTarget] = (0, import_react.useState)(null);
 	const [title, setTitle] = (0, import_react.useState)("");
 	const [description, setDescription] = (0, import_react.useState)("");
-	const [category, setCategory] = (0, import_react.useState)("music");
+	const [category, setCategory] = (0, import_react.useState)("khmer_songs");
 	const [coverImageUrl, setCoverImageUrl] = (0, import_react.useState)("");
 	const [isPublic, setIsPublic] = (0, import_react.useState)(false);
 	const [formError, setFormError] = (0, import_react.useState)("");
@@ -52485,7 +53903,7 @@ var PlaylistsView = ({ lang, userKey, playlists, onRefreshLocalState, onWatchVid
 		setEditingPlaylist(null);
 		setTitle("");
 		setDescription("");
-		setCategory("music");
+		setCategory("khmer_songs");
 		setCoverImageUrl("");
 		setIsPublic(false);
 		setFormError("");
@@ -52961,6 +54379,7 @@ var ShortsPlayerView = ({ lang, shorts, initialVideoId, hasActiveMiniPlayer = fa
 	});
 	const [manualPlayId, setManualPlayId] = (0, import_react.useState)(initialVideoId ?? null);
 	const [pullDistance, setPullDistance] = (0, import_react.useState)(0);
+	const [readyShortIds, setReadyShortIds] = (0, import_react.useState)({});
 	const containerRef = (0, import_react.useRef)(null);
 	const slideRefs = (0, import_react.useRef)([]);
 	const pullStartYRef = (0, import_react.useRef)(null);
@@ -53119,28 +54538,48 @@ var ShortsPlayerView = ({ lang, shorts, initialVideoId, hasActiveMiniPlayer = fa
 							children: [
 								shouldEmbed ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "absolute inset-0 flex items-center justify-center overflow-hidden bg-black",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("iframe", {
-										src: embedUrl,
-										title: displayTitle,
-										tabIndex: -1,
-										allow: "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture",
-										className: "w-full h-[calc(100%+260px)] shrink-0 border-0 pointer-events-none select-none scale-[1.24]"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "absolute inset-0 z-[5] bg-transparent",
-										"aria-hidden": "true"
-									})]
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("iframe", {
+											src: embedUrl,
+											title: displayTitle,
+											tabIndex: -1,
+											onLoad: () => {
+												window.setTimeout(() => {
+													setReadyShortIds((prev) => prev[video.id] ? prev : {
+														...prev,
+														[video.id]: true
+													});
+												}, 650);
+											},
+											allow: "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture",
+											className: `w-full h-full border-0 pointer-events-none select-none object-contain transition-opacity duration-200 ${readyShortIds[video.id] ? "opacity-100 visible" : "opacity-0 invisible"}`
+										}),
+										!readyShortIds[video.id] && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "absolute inset-0 z-[4] bg-black pointer-events-none flex items-center justify-center",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+												src: video.thumbnailUrl,
+												alt: displayTitle,
+												referrerPolicy: "no-referrer",
+												className: "w-full h-full object-contain opacity-90"
+											})
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "absolute inset-0 z-[5] bg-transparent",
+											"aria-hidden": "true"
+										})
+									]
 								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
 									onClick: () => {
 										setActiveIndex(idx);
 										setManualPlayId(video.id);
 									},
-									className: "w-full h-full relative cursor-pointer",
+									className: "w-full h-full relative cursor-pointer bg-black flex items-center justify-center",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
 										src: video.thumbnailUrl,
 										alt: displayTitle,
 										referrerPolicy: "no-referrer",
-										className: "w-full h-full object-cover opacity-85"
+										className: "w-full h-full object-contain opacity-85"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 										className: "absolute inset-0 flex items-center justify-center",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -53250,163 +54689,6 @@ var ShortsPlayerView = ({ lang, shorts, initialVideoId, hasActiveMiniPlayer = fa
 		]
 	});
 };
-// src/components/VideoCard.tsx
-var VideoCard = import_react.memo(({ lang, video, isInWatchLater, onSelect, onSelectChannel, onToggleWatchLater, onOpenPlaylistModal, onShare }) => {
-	const copy = t(lang);
-	const [menuOpen, setMenuOpen] = (0, import_react.useState)(false);
-	const [avatarFailed, setAvatarFailed] = (0, import_react.useState)(false);
-	const menuRef = (0, import_react.useRef)(null);
-	(0, import_react.useEffect)(() => {
-		if (!menuOpen) return;
-		const handleOutsideClick = (event) => {
-			if (menuRef.current && !menuRef.current.contains(event.target)) setMenuOpen(false);
-		};
-		document.addEventListener("mousedown", handleOutsideClick);
-		return () => document.removeEventListener("mousedown", handleOutsideClick);
-	}, [menuOpen]);
-	const displayTitle = lang === "km" && video.titleKm ? video.titleKm : video.title;
-	const timeAgo = formatTimeAgo(video.publishedAt, lang);
-	const viewsText = video.viewCount > 0 ? `${formatCompactNumber(video.viewCount)} ${copy.views}` : null;
-	const cleanSubCount = video.subscriberCount && video.subscriberCount.toLowerCase() !== "youtube" ? `${video.subscriberCount} ${copy.subscribersSuffix}` : null;
-	const secondaryMeta = [viewsText, timeAgo].filter(Boolean).join(" · ");
-	const initial = (video.channelTitle || "C").trim().slice(0, 1).toUpperCase();
-	const handleChannelClick = (e) => {
-		e.stopPropagation();
-		if (onSelectChannel) onSelectChannel({
-			channelId: video.channelId,
-			channelTitle: video.channelTitle,
-			channelAvatarUrl: video.channelAvatarUrl,
-			subscriberCount: video.subscriberCount && video.subscriberCount.toLowerCase() !== "youtube" ? video.subscriberCount : "",
-			uploadsPlaylistId: video.uploadsPlaylistId
-		});
-		else onSelect(video);
-	};
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
-		className: "cv-card group flex flex-col",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-			type: "button",
-			onClick: () => onSelect(video),
-			className: "w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FF0000] sm:rounded-xl overflow-hidden cursor-pointer",
-			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoThumbnail, {
-				src: video.thumbnailUrl,
-				alt: displayTitle,
-				duration: video.duration,
-				className: "w-full aspect-video sm:rounded-xl"
-			})
-		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "px-3 sm:px-0 pt-2.5 pb-4 sm:pb-1 space-y-2",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex items-start justify-between gap-2",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "button",
-					onClick: () => onSelect(video),
-					className: "flex-1 min-w-0 text-left cursor-pointer",
-					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-						className: "text-[15px] sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] leading-snug line-clamp-2 group-hover:text-[#0F0F0F] dark:group-hover:text-white",
-						children: displayTitle
-					})
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					ref: menuRef,
-					className: "relative shrink-0 -mr-1.5 -mt-1",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: (e) => {
-							e.stopPropagation();
-							setMenuOpen((prev) => !prev);
-						},
-						"aria-label": "More options",
-						"aria-expanded": menuOpen,
-						className: "w-8 h-8 rounded-full flex items-center justify-center text-[#606060] dark:text-[#AAAAAA] hover:text-[#0F0F0F] dark:hover:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] transition-colors cursor-pointer",
-						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EllipsisVertical, { className: "w-4 h-4" })
-					}), menuOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						role: "menu",
-						className: "absolute right-0 top-9 z-40 w-56 rounded-xl bg-white dark:bg-[#282828] border border-[#E5E5E5] dark:border-[#3F3F3F] shadow-xl py-1.5",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								role: "menuitem",
-								onClick: () => {
-									setMenuOpen(false);
-									onToggleWatchLater(video);
-								},
-								className: "w-full min-h-[42px] px-3.5 py-2 flex items-center gap-3 text-left text-xs sm:text-sm text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#3F3F3F] transition-colors cursor-pointer",
-								children: [isInWatchLater ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4 text-[#FF0000] shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "truncate",
-									children: isInWatchLater ? copy.removeWatchLater : copy.watchLater
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								role: "menuitem",
-								onClick: () => {
-									setMenuOpen(false);
-									onOpenPlaylistModal(video);
-								},
-								className: "w-full min-h-[42px] px-3.5 py-2 flex items-center gap-3 text-left text-xs sm:text-sm text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#3F3F3F] transition-colors cursor-pointer",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ListPlus, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "truncate",
-									children: copy.addToPlaylistTitle
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								role: "menuitem",
-								onClick: () => {
-									setMenuOpen(false);
-									onShare(video);
-								},
-								className: "w-full min-h-[42px] px-3.5 py-2 flex items-center gap-3 text-left text-xs sm:text-sm text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#3F3F3F] transition-colors cursor-pointer",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Share2, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "truncate",
-									children: copy.share
-								})]
-							})
-						]
-					})]
-				})]
-			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex items-center gap-2.5 min-w-0",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "button",
-					onClick: handleChannelClick,
-					"aria-label": video.channelTitle,
-					className: "w-8 h-8 rounded-full overflow-hidden bg-[#E5E5E5] dark:bg-[#272727] shrink-0 flex items-center justify-center text-[11px] font-bold text-[#0F0F0F] dark:text-[#F1F1F1] cursor-pointer hover:ring-2 hover:ring-[#FF0000]/60 transition-all",
-					children: video.channelAvatarUrl && !avatarFailed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-						src: video.channelAvatarUrl,
-						alt: video.channelTitle,
-						loading: "lazy",
-						decoding: "async",
-						referrerPolicy: "no-referrer",
-						onError: () => setAvatarFailed(true),
-						className: "w-full h-full object-cover"
-					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: initial })
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex-1 min-w-0 text-left",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center gap-1.5 min-w-0 text-xs text-[#606060] dark:text-[#AAAAAA]",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							onClick: handleChannelClick,
-							className: "font-medium text-[#3F3F3F] dark:text-[#D4D4D4] hover:text-[#0F0F0F] dark:hover:text-white transition-colors cursor-pointer truncate",
-							children: video.channelTitle
-						}), cleanSubCount && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							"aria-hidden": "true",
-							className: "shrink-0",
-							children: "·"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "truncate tabular-nums shrink-0 text-[11px]",
-							children: cleanSubCount
-						})] })]
-					}), secondaryMeta && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "text-[11px] text-[#606060] dark:text-[#9A9A9A] truncate tabular-nums leading-snug",
-						children: secondaryMeta
-					})]
-				})]
-			})]
-		})]
-	});
-});
-VideoCard.displayName = "VideoCard";
 // src/components/SubscriptionsView.tsx
 var SubscriptionsView = ({ lang, subscriptions, watchLater, onUnsubscribe, onWatchVideo, onToggleWatchLater, onOpenPlaylistModal, onShare, onQuotaEvent }) => {
 	const copy = t(lang);
@@ -53576,6 +54858,580 @@ var SubscriptionsView = ({ lang, subscriptions, watchLater, onUnsubscribe, onWat
 		]
 	});
 };
+// src/lib/audioResolver.ts
+var STATIC_PIPED_APIS = [
+	"https://api.piped.private.coffee",
+	"https://pipedapi.kavin.rocks",
+	"https://pipedapi-libre.kavin.rocks",
+	"https://pipedapi.adminforge.de",
+	"https://pipedapi.leptons.xyz",
+	"https://pipedapi.drgns.space",
+	"https://pipedapi.ducks.party",
+	"https://pipedapi.nosebs.ru"
+];
+var STATIC_INVIDIOUS_APIS = [
+	"https://inv.nadeko.net",
+	"https://invidious.nerdvpn.de",
+	"https://invidious.tiekoetter.com",
+	"https://inv.perditum.com",
+	"https://yt.artemislena.eu",
+	"https://yewtu.be"
+];
+var COOLDOWN_MS = 3e5;
+var DISCOVERY_TTL_MS = 18e5;
+var INSTANCE_TIMEOUT_MS = 3200;
+var failedOrigins = /* @__PURE__ */ new Map();
+var resolvedCache = /* @__PURE__ */ new Map();
+var pipedCursor = 0;
+var invidiousCursor = 0;
+var discoveredPipedHosts = [];
+var discoveredInvidiousHosts = [];
+var discoveryLastFetchedAt = 0;
+var discoveryPromise = null;
+function isCoolingDown(origin) {
+	const until = failedOrigins.get(origin);
+	if (!until) return false;
+	if (Date.now() >= until) {
+		failedOrigins.delete(origin);
+		return false;
+	}
+	return true;
+}
+function markAudioOriginFailed(origin) {
+	failedOrigins.set(origin, Date.now() + COOLDOWN_MS);
+}
+function markAudioOriginHealthy(origin) {
+	failedOrigins.delete(origin);
+}
+function getStreamExpiry(url) {
+	const fallback = Date.now() + 9e5;
+	try {
+		const parsed = new URL(url);
+		const exp = Number.parseInt(parsed.searchParams.get("expire") || "", 10);
+		if (Number.isFinite(exp) && exp > 16e8) return Math.min(fallback, exp * 1e3 - 9e4);
+	} catch {}
+	return fallback;
+}
+function pickPreferredAudioUrl(formats) {
+	const audioOnly = formats.filter((f) => {
+		const mime = f.mimeType || f.type || "";
+		return typeof f.url === "string" && f.url.startsWith("http") && mime.startsWith("audio/");
+	});
+	if (audioOnly.length === 0) return null;
+	const itag140 = audioOnly.find((f) => f.itag === 140);
+	if (itag140?.url) return itag140.url;
+	const mp4 = audioOnly.filter((f) => (f.mimeType || f.type || "").includes("audio/mp4")).sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+	if (mp4[0]?.url) return mp4[0].url;
+	return audioOnly.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0]?.url ?? null;
+}
+async function fetchWithTimeout(url, timeoutMs) {
+	const controller = new AbortController();
+	const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		return await fetch(url, {
+			signal: controller.signal,
+			cache: "no-store"
+		});
+	} finally {
+		window.clearTimeout(timer);
+	}
+}
+async function refreshLiveInstanceLists() {
+	if (Date.now() - discoveryLastFetchedAt < DISCOVERY_TTL_MS) return;
+	if (discoveryPromise) return discoveryPromise;
+	discoveryPromise = (async () => {
+		const [pipedRes, invRes] = await Promise.allSettled([fetchWithTimeout("https://piped-instances.kavin.rocks/", 2500).then((r) => r.ok ? r.json() : []), fetchWithTimeout("https://api.invidious.io/instances.json?sort_by=type,users", 2500).then((r) => r.ok ? r.json() : [])]);
+		if (pipedRes.status === "fulfilled" && Array.isArray(pipedRes.value)) discoveredPipedHosts = pipedRes.value.map((x) => (x?.api_url || "").trim().replace(/\/+$/, "")).filter((u) => u.startsWith("https://")).slice(0, 10);
+		if (invRes.status === "fulfilled" && Array.isArray(invRes.value)) discoveredInvidiousHosts = invRes.value.filter(([, info]) => info?.type === "https" && info?.api).map(([host]) => `https://${host.replace(/\/+$/, "")}`).slice(0, 8);
+		discoveryLastFetchedAt = Date.now();
+	})().finally(() => {
+		discoveryPromise = null;
+	});
+	return discoveryPromise;
+}
+function buildRotatedPool(dynamicHosts, staticHosts, cursor, excludeOrigins) {
+	const merged = Array.from(/* @__PURE__ */ new Set([...dynamicHosts, ...staticHosts])).filter((h) => !excludeOrigins.has(h));
+	if (merged.length <= 1) return merged;
+	const healthy = merged.filter((h) => !isCoolingDown(h));
+	const active = healthy.length > 0 ? healthy : merged;
+	const start = cursor % active.length;
+	return [...active.slice(start), ...active.slice(0, start)];
+}
+async function queryInstance(videoId, target) {
+	const res = await fetchWithTimeout(target.provider === "piped" ? `${target.origin}/streams/${encodeURIComponent(videoId)}` : `${target.origin}/api/v1/videos/${encodeURIComponent(videoId)}`, INSTANCE_TIMEOUT_MS);
+	if (!res.ok) {
+		markAudioOriginFailed(target.origin);
+		throw new Error(`HTTP ${res.status}`);
+	}
+	if (target.provider === "piped") {
+		const data = await res.json();
+		if (data?.livestream) throw new Error("livestream");
+		const url = pickPreferredAudioUrl(data?.audioStreams ?? []);
+		if (!url) {
+			markAudioOriginFailed(target.origin);
+			throw new Error("no audio");
+		}
+		markAudioOriginHealthy(target.origin);
+		return {
+			url,
+			origin: target.origin,
+			provider: "piped"
+		};
+	}
+	const data = await res.json();
+	if (data?.liveNow) throw new Error("livestream");
+	const url = pickPreferredAudioUrl(data?.adaptiveFormats ?? []);
+	if (!url) {
+		markAudioOriginFailed(target.origin);
+		throw new Error("no audio");
+	}
+	markAudioOriginHealthy(target.origin);
+	return {
+		url,
+		origin: target.origin,
+		provider: "invidious"
+	};
+}
+/**
+* Resolves a playable audio stream URL by racing batches of public Piped & Invidious instances
+* in parallel so audio playback never freezes waiting on dead mirrors.
+*/
+async function resolveDirectAudioStream(videoId, excludeOrigins = /* @__PURE__ */ new Set()) {
+	if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
+	if (excludeOrigins.size === 0) {
+		const cached = resolvedCache.get(videoId);
+		if (cached && cached.expiresAt > Date.now() && !isCoolingDown(cached.candidate.origin)) return cached.candidate;
+	}
+	refreshLiveInstanceLists().catch(() => {});
+	const pipedPool = buildRotatedPool(discoveredPipedHosts, STATIC_PIPED_APIS, pipedCursor++, excludeOrigins);
+	const invidiousPool = buildRotatedPool(discoveredInvidiousHosts, STATIC_INVIDIOUS_APIS, invidiousCursor++, excludeOrigins);
+	const queue = [];
+	const maxLen = Math.max(pipedPool.length, invidiousPool.length);
+	for (let i = 0; i < maxLen && queue.length < 9; i++) {
+		if (pipedPool[i]) queue.push({
+			origin: pipedPool[i],
+			provider: "piped"
+		});
+		if (invidiousPool[i]) queue.push({
+			origin: invidiousPool[i],
+			provider: "invidious"
+		});
+	}
+	for (let i = 0; i < queue.length; i += 3) {
+		const batch = queue.slice(i, i + 3);
+		try {
+			const winner = await Promise.any(batch.map((target) => queryInstance(videoId, target)));
+			resolvedCache.set(videoId, {
+				candidate: winner,
+				expiresAt: getStreamExpiry(winner.url)
+			});
+			return winner;
+		} catch {}
+	}
+	return null;
+}
+// src/hooks/useBackgroundMediaSession.ts
+function setSessionAction(action, handler) {
+	if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+	try {
+		navigator.mediaSession.setActionHandler(action, handler);
+	} catch {}
+}
+function setMediaPlaybackState(state) {
+	if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+	try {
+		navigator.mediaSession.playbackState = state;
+	} catch {}
+}
+function syncMediaPositionState(duration, position, playbackRate) {
+	if (typeof navigator === "undefined" || !("mediaSession" in navigator) || typeof navigator.mediaSession.setPositionState !== "function") return;
+	if (!Number.isFinite(duration) || duration <= 0) return;
+	const safePos = Math.max(0, Math.min(duration, Number.isFinite(position) ? position : 0));
+	const safeRate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+	try {
+		navigator.mediaSession.setPositionState({
+			duration,
+			playbackRate: safeRate,
+			position: safePos
+		});
+	} catch {}
+}
+/**
+* Streams real extracted audio directly through a standard HTML5 <audio> element
+* bound to the Media Session API, keeping lock-screen play/pause state strictly
+* synchronized without tearing down handlers or freezing during background playback.
+*/
+function useBackgroundMediaSession(options) {
+	const audioRef = (0, import_react.useRef)(null);
+	const wakeLockRef = (0, import_react.useRef)(null);
+	const audioActiveRef = (0, import_react.useRef)(false);
+	const loadedTrackKeyRef = (0, import_react.useRef)(null);
+	const currentOriginRef = (0, import_react.useRef)(null);
+	const triedOriginsRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
+	const failoverAttemptRef = (0, import_react.useRef)(0);
+	const failoverInFlightRef = (0, import_react.useRef)(false);
+	const lastPositionSyncRef = (0, import_react.useRef)(0);
+	const optsRef = (0, import_react.useRef)(options);
+	optsRef.current = options;
+	const setAudioActive = (0, import_react.useCallback)((next) => {
+		if (audioActiveRef.current !== next) {
+			audioActiveRef.current = next;
+			optsRef.current.onAudioActiveChange(next);
+		}
+	}, []);
+	(0, import_react.useEffect)(() => {
+		try {
+			const nav = navigator;
+			if (nav.audioSession) nav.audioSession.type = "playback";
+		} catch {}
+	}, []);
+	const syncWakeLock = (0, import_react.useCallback)(async (hold) => {
+		if (typeof navigator === "undefined" || !("wakeLock" in navigator) || !navigator.wakeLock) return;
+		try {
+			if (hold && !document.hidden) {
+				if (!wakeLockRef.current || wakeLockRef.current.released) wakeLockRef.current = await navigator.wakeLock.request("screen");
+			} else if (wakeLockRef.current && !wakeLockRef.current.released) {
+				await wakeLockRef.current.release();
+				wakeLockRef.current = null;
+			}
+		} catch {}
+	}, []);
+	(0, import_react.useEffect)(() => {
+		return () => {
+			syncWakeLock(false);
+		};
+	}, [syncWakeLock]);
+	const applyAndPlaySource = (0, import_react.useCallback)(async (srcUrl, originTag, seekToSeconds) => {
+		const el = audioRef.current;
+		if (!el || !optsRef.current.enabled) {
+			setAudioActive(false);
+			return false;
+		}
+		try {
+			currentOriginRef.current = originTag;
+			if (el.getAttribute("src") !== srcUrl) {
+				el.src = srcUrl;
+				el.load();
+			}
+			el.muted = false;
+			el.volume = 1;
+			el.playbackRate = optsRef.current.playbackRate || 1;
+			if (typeof seekToSeconds === "number" && Number.isFinite(seekToSeconds) && seekToSeconds > 0 && Math.abs(el.currentTime - seekToSeconds) > .35) try {
+				el.currentTime = seekToSeconds;
+			} catch {}
+			await el.play();
+			setAudioActive(true);
+			setMediaPlaybackState("playing");
+			syncMediaPositionState(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : optsRef.current.duration, el.currentTime, el.playbackRate);
+			syncWakeLock(true);
+			return true;
+		} catch {
+			setAudioActive(false);
+			return false;
+		}
+	}, [setAudioActive, syncWakeLock]);
+	const rotateToNextInstance = (0, import_react.useCallback)(async (resumeSeconds = 0) => {
+		const videoId = optsRef.current.videoId;
+		if (!videoId || !optsRef.current.enabled || optsRef.current.isUserPaused()) return false;
+		if (failoverInFlightRef.current || failoverAttemptRef.current >= 3) return false;
+		failoverInFlightRef.current = true;
+		failoverAttemptRef.current += 1;
+		try {
+			if (currentOriginRef.current && currentOriginRef.current !== "proxy") {
+				triedOriginsRef.current.add(currentOriginRef.current);
+				markAudioOriginFailed(currentOriginRef.current);
+			}
+			const nextCandidate = await resolveDirectAudioStream(videoId, triedOriginsRef.current);
+			if (optsRef.current.videoId !== videoId || !optsRef.current.enabled) return false;
+			if (!nextCandidate) return false;
+			triedOriginsRef.current.add(nextCandidate.origin);
+			return await applyAndPlaySource(nextCandidate.url, nextCandidate.origin, resumeSeconds);
+		} finally {
+			failoverInFlightRef.current = false;
+		}
+	}, [applyAndPlaySource]);
+	const play = (0, import_react.useCallback)(async (seekToSeconds) => {
+		const el = audioRef.current;
+		if (!el || !optsRef.current.enabled || !optsRef.current.audioUrl) {
+			setAudioActive(false);
+			return false;
+		}
+		setMediaPlaybackState("playing");
+		const activeSrc = el.getAttribute("src") || optsRef.current.audioUrl;
+		const originTag = currentOriginRef.current || "proxy";
+		if (await applyAndPlaySource(activeSrc, originTag, seekToSeconds)) return true;
+		if (el.error) return await rotateToNextInstance(seekToSeconds ?? 0);
+		return false;
+	}, [
+		applyAndPlaySource,
+		rotateToNextInstance,
+		setAudioActive
+	]);
+	const pause = (0, import_react.useCallback)(() => {
+		const el = audioRef.current;
+		el?.pause();
+		setMediaPlaybackState("paused");
+		if (el) syncMediaPositionState(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : optsRef.current.duration, el.currentTime, el.playbackRate);
+		syncWakeLock(false);
+	}, [syncWakeLock]);
+	const seekTo = (0, import_react.useCallback)((seconds) => {
+		const el = audioRef.current;
+		if (!el || !Number.isFinite(seconds)) return;
+		try {
+			const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : optsRef.current.duration;
+			const clamped = Math.max(0, Math.min(dur > 0 ? dur : seconds, seconds));
+			el.currentTime = clamped;
+			syncMediaPositionState(dur, clamped, el.playbackRate);
+		} catch {}
+	}, []);
+	const setPlaybackRate = (0, import_react.useCallback)((rate) => {
+		const el = audioRef.current;
+		if (el && Number.isFinite(rate) && rate > 0) {
+			el.playbackRate = rate;
+			syncMediaPositionState(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : optsRef.current.duration, el.currentTime, rate);
+		}
+	}, []);
+	const controlsRef = (0, import_react.useRef)({
+		play,
+		pause,
+		seekTo,
+		setPlaybackRate,
+		getCurrentTime: () => audioRef.current?.currentTime ?? 0,
+		getDuration: () => {
+			const d = audioRef.current?.duration ?? 0;
+			return Number.isFinite(d) && d > 0 ? d : 0;
+		},
+		isReady: () => audioActiveRef.current
+	});
+	controlsRef.current.play = play;
+	controlsRef.current.pause = pause;
+	controlsRef.current.seekTo = seekTo;
+	controlsRef.current.setPlaybackRate = setPlaybackRate;
+	(0, import_react.useEffect)(() => {
+		const el = audioRef.current;
+		if (!el) return;
+		if (!options.enabled || !options.audioUrl || !options.videoId) {
+			el.pause();
+			el.removeAttribute("src");
+			el.load();
+			loadedTrackKeyRef.current = null;
+			currentOriginRef.current = null;
+			triedOriginsRef.current = /* @__PURE__ */ new Set();
+			failoverAttemptRef.current = 0;
+			setAudioActive(false);
+			return;
+		}
+		const trackKey = `${options.videoId}|${options.audioUrl}`;
+		if (loadedTrackKeyRef.current !== trackKey) {
+			const wasLoaded = loadedTrackKeyRef.current !== null;
+			loadedTrackKeyRef.current = trackKey;
+			currentOriginRef.current = "proxy";
+			triedOriginsRef.current = /* @__PURE__ */ new Set();
+			failoverAttemptRef.current = 0;
+			setAudioActive(false);
+			el.src = options.audioUrl;
+			el.playbackRate = optsRef.current.playbackRate || 1;
+			el.muted = false;
+			el.volume = 1;
+			el.load();
+			if (!optsRef.current.isUserPaused()) {
+				const resumeAt = !wasLoaded && optsRef.current.currentTime > .5 ? optsRef.current.currentTime : 0;
+				applyAndPlaySource(options.audioUrl, "proxy", resumeAt);
+			}
+		}
+	}, [
+		options.audioUrl,
+		options.enabled,
+		options.videoId,
+		applyAndPlaySource,
+		setAudioActive
+	]);
+	(0, import_react.useEffect)(() => {
+		setPlaybackRate(options.playbackRate);
+	}, [options.playbackRate, setPlaybackRate]);
+	(0, import_react.useEffect)(() => {
+		const el = audioRef.current;
+		if (!el) return;
+		const onPlaying = () => {
+			if (!optsRef.current.enabled) return;
+			setAudioActive(true);
+			setMediaPlaybackState("playing");
+			optsRef.current.onPlaybackStateSync?.(true);
+		};
+		const onPause = () => {
+			if (el.ended) return;
+			if (document.hidden && optsRef.current.enabled && !optsRef.current.isUserPaused() && optsRef.current.audioUrl) {
+				setMediaPlaybackState("playing");
+				el.play().catch(() => {
+					setMediaPlaybackState("paused");
+					optsRef.current.onPlaybackStateSync?.(false);
+				});
+				return;
+			}
+			setMediaPlaybackState("paused");
+			if (audioActiveRef.current) optsRef.current.onPlaybackStateSync?.(false);
+		};
+		const onStalled = () => {
+			if (optsRef.current.enabled && !optsRef.current.isUserPaused() && !el.ended && el.readyState < 3) el.play().catch(() => {});
+		};
+		const onTimeUpdate = () => {
+			if (!audioActiveRef.current) return;
+			const ct = el.currentTime;
+			const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+			optsRef.current.onAudioTimeUpdate(ct, dur);
+		};
+		const onEnded = () => {
+			if (!optsRef.current.enabled) return;
+			setMediaPlaybackState("playing");
+			optsRef.current.onAudioEnded();
+		};
+		const onError = () => {
+			if (!optsRef.current.enabled || !optsRef.current.videoId) return;
+			const resumePos = Number.isFinite(el.currentTime) && el.currentTime > 1 ? el.currentTime : 0;
+			rotateToNextInstance(resumePos).then((recovered) => {
+				if (!recovered) {
+					setAudioActive(false);
+					optsRef.current.onAudioError?.();
+				}
+			});
+		};
+		el.addEventListener("playing", onPlaying);
+		el.addEventListener("pause", onPause);
+		el.addEventListener("stalled", onStalled);
+		el.addEventListener("timeupdate", onTimeUpdate);
+		el.addEventListener("ended", onEnded);
+		el.addEventListener("error", onError);
+		return () => {
+			el.removeEventListener("playing", onPlaying);
+			el.removeEventListener("pause", onPause);
+			el.removeEventListener("stalled", onStalled);
+			el.removeEventListener("timeupdate", onTimeUpdate);
+			el.removeEventListener("ended", onEnded);
+			el.removeEventListener("error", onError);
+		};
+	}, [rotateToNextInstance, setAudioActive]);
+	(0, import_react.useEffect)(() => {
+		const unlock = () => {
+			if (optsRef.current.enabled && optsRef.current.audioUrl && !optsRef.current.isUserPaused() && !audioActiveRef.current) play(optsRef.current.currentTime > .5 ? optsRef.current.currentTime : void 0);
+		};
+		window.addEventListener("pointerdown", unlock, {
+			capture: true,
+			passive: true
+		});
+		window.addEventListener("touchstart", unlock, {
+			capture: true,
+			passive: true
+		});
+		window.addEventListener("click", unlock, {
+			capture: true,
+			passive: true
+		});
+		return () => {
+			window.removeEventListener("pointerdown", unlock, { capture: true });
+			window.removeEventListener("touchstart", unlock, { capture: true });
+			window.removeEventListener("click", unlock, { capture: true });
+		};
+	}, [play]);
+	(0, import_react.useEffect)(() => {
+		if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+		try {
+			navigator.mediaSession.metadata = new MediaMetadata({
+				title: options.title,
+				artist: options.artist,
+				album: options.album ?? "CamTube",
+				artwork: options.artwork
+			});
+		} catch {}
+	}, [
+		options.album,
+		options.artist,
+		options.artwork,
+		options.title
+	]);
+	(0, import_react.useEffect)(() => {
+		if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+		setSessionAction("play", () => {
+			setMediaPlaybackState("playing");
+			optsRef.current.onPlay();
+		});
+		setSessionAction("pause", () => {
+			setMediaPlaybackState("paused");
+			optsRef.current.onPause();
+		});
+		setSessionAction("stop", () => {
+			setMediaPlaybackState("paused");
+			optsRef.current.onPause();
+		});
+		setSessionAction("nexttrack", () => optsRef.current.onNext());
+		setSessionAction("previoustrack", options.canPlayPrevious ? () => optsRef.current.onPrevious() : null);
+		setSessionAction("seekbackward", (d) => optsRef.current.onSeekBy(-(d.seekOffset || 10)));
+		setSessionAction("seekforward", (d) => optsRef.current.onSeekBy(d.seekOffset || 10));
+		setSessionAction("seekto", (d) => {
+			if (typeof d.seekTime === "number") optsRef.current.onSeekTo(d.seekTime);
+		});
+		return () => {
+			[
+				"play",
+				"pause",
+				"stop",
+				"nexttrack",
+				"previoustrack",
+				"seekbackward",
+				"seekforward",
+				"seekto"
+			].forEach((action) => setSessionAction(action, null));
+		};
+	}, [options.canPlayPrevious]);
+	(0, import_react.useEffect)(() => {
+		setMediaPlaybackState(options.isPlaying ? "playing" : "paused");
+		syncMediaPositionState(options.duration, options.currentTime, options.playbackRate);
+	}, [options.isPlaying]);
+	(0, import_react.useEffect)(() => {
+		if (options.duration <= 0 || options.currentTime < 0 || options.currentTime > options.duration) return;
+		const now = Date.now();
+		if (now - lastPositionSyncRef.current < 900) return;
+		lastPositionSyncRef.current = now;
+		syncMediaPositionState(options.duration, options.currentTime, options.playbackRate);
+	}, [
+		options.currentTime,
+		options.duration,
+		options.playbackRate
+	]);
+	(0, import_react.useEffect)(() => {
+		const onVisibilityChange = (event) => {
+			if (document.hidden) {
+				if (optsRef.current.enabled && !optsRef.current.isUserPaused()) {
+					event.stopImmediatePropagation();
+					const el = audioRef.current;
+					if (el && optsRef.current.audioUrl) {
+						el.muted = false;
+						el.volume = 1;
+						if (el.paused) el.play().catch(() => {});
+					}
+					setMediaPlaybackState("playing");
+				} else setMediaPlaybackState("paused");
+				optsRef.current.onVisibilityChange?.(true, audioActiveRef.current);
+			} else {
+				if (!optsRef.current.isUserPaused()) syncWakeLock(true);
+				const el = audioRef.current;
+				if (el && audioActiveRef.current) {
+					const actuallyPlaying = !el.paused && !el.ended;
+					setMediaPlaybackState(actuallyPlaying ? "playing" : "paused");
+					optsRef.current.onPlaybackStateSync?.(actuallyPlaying);
+				}
+				optsRef.current.onVisibilityChange?.(false, audioActiveRef.current);
+			}
+		};
+		document.addEventListener("visibilitychange", onVisibilityChange, { capture: true });
+		return () => {
+			document.removeEventListener("visibilitychange", onVisibilityChange, { capture: true });
+		};
+	}, [syncWakeLock]);
+	return {
+		audioRef,
+		controls: controlsRef
+	};
+}
 // src/components/VideoPlayerView.tsx
 var PLAYBACK_RATES = [
 	.5,
@@ -53585,6 +55441,12 @@ var PLAYBACK_RATES = [
 	1.5,
 	1.75,
 	2
+];
+var PLAYBACK_MODE_STORAGE_KEY = "camtube_playback_mode";
+var PLAYBACK_MODES = [
+	"sequential",
+	"repeat_all",
+	"shuffle"
 ];
 var ytApiPromise = null;
 function loadYouTubeIframeApi() {
@@ -53612,35 +55474,6 @@ function loadYouTubeIframeApi() {
 	});
 	return ytApiPromise;
 }
-/**
-* Generates a tiny silent WAV Blob URL to keep the OS Media Session & audio focus
-* active 24/7 while the app is minimized or the device screen is locked.
-*/
-function createSilentAudioUrl() {
-	const sampleRate = 8e3;
-	const numSamples = sampleRate * 2;
-	const buffer = /* @__PURE__ */ new ArrayBuffer(16044);
-	const view = new DataView(buffer);
-	const writeStr = (offset, str) => {
-		for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
-	};
-	writeStr(0, "RIFF");
-	view.setUint32(4, 16036, true);
-	writeStr(8, "WAVE");
-	writeStr(12, "fmt ");
-	view.setUint32(16, 16, true);
-	view.setUint16(20, 1, true);
-	view.setUint16(22, 1, true);
-	view.setUint32(24, sampleRate, true);
-	view.setUint32(28, sampleRate, true);
-	view.setUint16(32, 1, true);
-	view.setUint16(34, 8, true);
-	writeStr(36, "data");
-	view.setUint32(40, numSamples, true);
-	for (let i = 0; i < numSamples; i++) view.setUint8(44 + i, 128);
-	const blob = new Blob([buffer], { type: "audio/wav" });
-	return URL.createObjectURL(blob);
-}
 function formatMediaTime(seconds) {
 	if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
 	const total = Math.floor(seconds);
@@ -53660,19 +55493,19 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 	const ytPlayerRef = (0, import_react.useRef)(null);
 	const playerReadyRef = (0, import_react.useRef)(false);
 	const loadedVideoIdRef = (0, import_react.useRef)(null);
-	const keepAliveAudioRef = (0, import_react.useRef)(null);
-	const silentAudioUrlRef = (0, import_react.useRef)(null);
-	const audioCtxRef = (0, import_react.useRef)(null);
-	const silentGainRef = (0, import_react.useRef)(null);
-	const silentOscRef = (0, import_react.useRef)(null);
-	const wakeLockRef = (0, import_react.useRef)(null);
+	const audioActiveRef = (0, import_react.useRef)(false);
+	const audioControlsRef = (0, import_react.useRef)(null);
 	const hideControlsTimerRef = (0, import_react.useRef)(null);
 	const zoomHudTimerRef = (0, import_react.useRef)(null);
 	const pauseVerifyTimerRef = (0, import_react.useRef)(null);
+	const videoRevealTimerRef = (0, import_react.useRef)(null);
 	const userPausedRef = (0, import_react.useRef)(!autoPlay);
 	const isPlayingRef = (0, import_react.useRef)(autoPlay);
 	const lastUserActionAtRef = (0, import_react.useRef)(0);
 	const isSeekingRef = (0, import_react.useRef)(false);
+	const lastAutoAdvanceVideoIdRef = (0, import_react.useRef)(null);
+	const consecutiveErrorCountRef = (0, import_react.useRef)(0);
+	const savedVolumeRef = (0, import_react.useRef)(100);
 	const pinchRef = (0, import_react.useRef)({
 		active: false,
 		startDist: 0,
@@ -53710,7 +55543,14 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 	const [bufferedRatio, setBufferedRatio] = (0, import_react.useState)(0);
 	const [controlsVisible, setControlsVisible] = (0, import_react.useState)(true);
 	const [isFullscreen, setIsFullscreen] = (0, import_react.useState)(false);
-	const [orientationLocked, setOrientationLocked] = (0, import_react.useState)(false);
+	const [playbackMode, setPlaybackMode] = (0, import_react.useState)(() => {
+		try {
+			const saved = localStorage.getItem(PLAYBACK_MODE_STORAGE_KEY);
+			if (saved === "sequential" || saved === "repeat_all" || saved === "shuffle") return saved;
+		} catch {}
+		return "sequential";
+	});
+	const [playedVideoIds, setPlayedVideoIds] = (0, import_react.useState)(() => /* @__PURE__ */ new Set([video.id]));
 	const [playbackRate, setPlaybackRate] = (0, import_react.useState)(1);
 	const [speedMenuOpen, setSpeedMenuOpen] = (0, import_react.useState)(false);
 	const [captionsEnabled, setCaptionsEnabled] = (0, import_react.useState)(false);
@@ -53752,12 +55592,12 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 	playbackRateRef.current = playbackRate;
 	captionsEnabledRef.current = captionsEnabled;
 	isPlayingRef.current = isPlaying;
-	const upNextList = (0, import_react.useMemo)(() => {
+	const orderedQueuePool = (0, import_react.useMemo)(() => {
 		const list = [];
-		const seenIds = /* @__PURE__ */ new Set([video.id]);
+		const seenIds = /* @__PURE__ */ new Set();
 		for (const v of [
-			...channelVideos,
 			...recommendedVideos,
+			...channelVideos,
 			...extraRelatedVideos
 		]) if (!seenIds.has(v.id)) {
 			seenIds.add(v.id);
@@ -53767,32 +55607,104 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 	}, [
 		channelVideos,
 		extraRelatedVideos,
-		recommendedVideos,
+		recommendedVideos
+	]);
+	const upNextList = (0, import_react.useMemo)(() => {
+		const currentIdx = orderedQueuePool.findIndex((v) => v.id === video.id);
+		return (currentIdx >= 0 ? [...orderedQueuePool.slice(currentIdx + 1), ...orderedQueuePool.slice(0, currentIdx)] : orderedQueuePool).filter((v) => v.id !== video.id && !playedVideoIds.has(v.id));
+	}, [
+		orderedQueuePool,
+		playedVideoIds,
 		video.id
 	]);
+	const orderedQueueRef = (0, import_react.useRef)(orderedQueuePool);
+	orderedQueueRef.current = orderedQueuePool;
 	const upNextRef = (0, import_react.useRef)(upNextList);
 	upNextRef.current = upNextList;
+	const playedIdsRef = (0, import_react.useRef)(playedVideoIds);
+	playedIdsRef.current = playedVideoIds;
+	const playbackModeRef = (0, import_react.useRef)(playbackMode);
+	playbackModeRef.current = playbackMode;
 	const onSelectVideoRef = (0, import_react.useRef)(onSelectVideo);
 	onSelectVideoRef.current = onSelectVideo;
 	const videoRef = (0, import_react.useRef)(video);
 	videoRef.current = video;
-	const orientationLockedRef = (0, import_react.useRef)(orientationLocked);
-	orientationLockedRef.current = orientationLocked;
+	(0, import_react.useEffect)(() => {
+		setPlayedVideoIds((prev) => {
+			if (prev.has(video.id)) return prev;
+			const next = new Set(prev);
+			next.add(video.id);
+			return next;
+		});
+	}, [video.id]);
 	const handlePlayNext = (0, import_react.useCallback)(() => {
-		const next = upNextRef.current[0];
-		if (next) {
-			onSelectVideoRef.current(next);
-			return;
+		const mode = playbackModeRef.current;
+		const unplayed = upNextRef.current;
+		const fullPool = orderedQueueRef.current;
+		const currentId = videoRef.current.id;
+		if (unplayed.length > 0) {
+			const next = mode === "shuffle" ? unplayed[Math.floor(Math.random() * unplayed.length)] : unplayed[0];
+			if (next) {
+				setPlayedVideoIds((prev) => {
+					const updated = new Set(prev);
+					updated.add(currentId);
+					updated.add(next.id);
+					return updated;
+				});
+				onSelectVideoRef.current(next);
+				return;
+			}
 		}
+		if (mode === "repeat_all" && fullPool.length > 0) {
+			const restartTrack = fullPool.find((v) => v.id !== currentId) ?? fullPool[0];
+			if (restartTrack) {
+				setPlayedVideoIds(/* @__PURE__ */ new Set([restartTrack.id]));
+				onSelectVideoRef.current(restartTrack);
+				return;
+			}
+		}
+		const excludeIds = Array.from(/* @__PURE__ */ new Set([currentId, ...playedIdsRef.current]));
 		fetchRelatedVideosPage({
 			video: videoRef.current,
 			page: 1,
-			excludeIds: [videoRef.current.id]
+			excludeIds
 		}).then((res) => {
-			const candidate = res.items[0];
-			if (candidate) onSelectVideoRef.current(candidate);
+			const freshUnplayed = res.items.filter((item) => item.id !== currentId && !playedIdsRef.current.has(item.id));
+			const candidate = mode === "shuffle" && freshUnplayed.length > 0 ? freshUnplayed[Math.floor(Math.random() * freshUnplayed.length)] : freshUnplayed[0];
+			if (candidate) {
+				setExtraRelatedVideos((prev) => {
+					const seen = new Set(prev.map((v) => v.id));
+					return [...prev, ...freshUnplayed.filter((item) => !seen.has(item.id))];
+				});
+				setPlayedVideoIds((prev) => {
+					const updated = new Set(prev);
+					updated.add(currentId);
+					updated.add(candidate.id);
+					return updated;
+				});
+				onSelectVideoRef.current(candidate);
+				return;
+			}
+			if (fullPool.length > 1) {
+				const candidates = fullPool.filter((v) => v.id !== currentId);
+				const fallback = mode === "shuffle" ? candidates[Math.floor(Math.random() * candidates.length)] : candidates[0];
+				if (fallback) {
+					setPlayedVideoIds(/* @__PURE__ */ new Set([fallback.id]));
+					onSelectVideoRef.current(fallback);
+				}
+			}
 		}).catch(() => {});
 	}, []);
+	const handlePlayPrevious = (0, import_react.useCallback)(() => {
+		const leavingId = videoRef.current.id;
+		setPlayedVideoIds((prev) => {
+			if (!prev.has(leavingId)) return prev;
+			const next = new Set(prev);
+			next.delete(leavingId);
+			return next;
+		});
+		onPlayPrevious();
+	}, [onPlayPrevious]);
 	const flashHudMessage = (0, import_react.useCallback)((message) => {
 		if (zoomHudTimerRef.current) window.clearTimeout(zoomHudTimerRef.current);
 		setZoomHudText(message);
@@ -53852,6 +55764,7 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 		return () => {
 			if (zoomHudTimerRef.current) window.clearTimeout(zoomHudTimerRef.current);
 			if (pauseVerifyTimerRef.current) window.clearTimeout(pauseVerifyTimerRef.current);
+			if (videoRevealTimerRef.current) window.clearTimeout(videoRevealTimerRef.current);
 		};
 	}, []);
 	(0, import_react.useEffect)(() => {
@@ -53868,89 +55781,6 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 			stageGestureRef.current.engaged = false;
 		}
 	}, [minimized]);
-	(0, import_react.useEffect)(() => {
-		try {
-			const url = createSilentAudioUrl();
-			silentAudioUrlRef.current = url;
-			if (keepAliveAudioRef.current) keepAliveAudioRef.current.src = url;
-			return () => {
-				URL.revokeObjectURL(url);
-				silentAudioUrlRef.current = null;
-			};
-		} catch {
-			return;
-		}
-	}, []);
-	const syncScreenWakeLock = (0, import_react.useCallback)(async (shouldHold) => {
-		if (typeof navigator === "undefined" || !("wakeLock" in navigator)) return;
-		const wakeLockApi = navigator.wakeLock;
-		if (!wakeLockApi) return;
-		try {
-			if (shouldHold && !document.hidden) {
-				if (!wakeLockRef.current || wakeLockRef.current.released) wakeLockRef.current = await wakeLockApi.request("screen");
-			} else if (wakeLockRef.current && !wakeLockRef.current.released) {
-				await wakeLockRef.current.release();
-				wakeLockRef.current = null;
-			}
-		} catch {}
-	}, []);
-	const syncKeepAliveAudio = (0, import_react.useCallback)((playing) => {
-		const audioEl = keepAliveAudioRef.current;
-		if (playing && backgroundPlayRef.current) {
-			if (audioEl) {
-				audioEl.volume = .01;
-				audioEl.play().catch(() => {});
-			}
-			try {
-				const AudioCtx = window.AudioContext || window.webkitAudioContext;
-				if (AudioCtx) {
-					if (!audioCtxRef.current) {
-						const ctx = new AudioCtx();
-						const osc = ctx.createOscillator();
-						const gain = ctx.createGain();
-						osc.frequency.value = 1;
-						gain.gain.value = 1e-5;
-						osc.connect(gain);
-						gain.connect(ctx.destination);
-						osc.start();
-						audioCtxRef.current = ctx;
-						silentOscRef.current = osc;
-						silentGainRef.current = gain;
-					}
-					if (audioCtxRef.current.state === "suspended") audioCtxRef.current.resume().catch(() => {});
-				}
-			} catch {}
-		} else {
-			if (audioEl) audioEl.pause();
-			if (audioCtxRef.current && audioCtxRef.current.state === "running") audioCtxRef.current.suspend().catch(() => {});
-		}
-		syncScreenWakeLock(playing);
-	}, [syncScreenWakeLock]);
-	(0, import_react.useEffect)(() => {
-		return () => {
-			syncScreenWakeLock(false);
-			try {
-				silentOscRef.current?.stop();
-				silentOscRef.current?.disconnect();
-				silentGainRef.current?.disconnect();
-				audioCtxRef.current?.close();
-			} catch {}
-			silentOscRef.current = null;
-			silentGainRef.current = null;
-			audioCtxRef.current = null;
-		};
-	}, [syncScreenWakeLock]);
-	(0, import_react.useEffect)(() => {
-		const unlock = () => {
-			if (!userPausedRef.current && backgroundPlayRef.current) syncKeepAliveAudio(true);
-		};
-		window.addEventListener("pointerdown", unlock, { passive: true });
-		window.addEventListener("touchstart", unlock, { passive: true });
-		return () => {
-			window.removeEventListener("pointerdown", unlock);
-			window.removeEventListener("touchstart", unlock);
-		};
-	}, [syncKeepAliveAudio]);
 	(0, import_react.useEffect)(() => {
 		let cancelled = false;
 		if (!ytHostRef.current) return;
@@ -54001,10 +55831,15 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 							}
 							const dur = ev.target.getDuration();
 							if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+							if (audioActiveRef.current) ev.target.mute();
+							else {
+								ev.target.unMute();
+								ev.target.setVolume(savedVolumeRef.current || 100);
+							}
 							if (autoPlayRef.current) {
 								userPausedRef.current = false;
 								ev.target.playVideo();
-								syncKeepAliveAudio(true);
+								audioControlsRef.current?.play();
 							}
 						} catch {}
 					},
@@ -54022,45 +55857,81 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 								return;
 							}
 							userPausedRef.current = false;
+							consecutiveErrorCountRef.current = 0;
 							isPlayingRef.current = true;
-							setHasStartedPlaying(true);
 							setHasEnded(false);
 							setIsPlaying(true);
 							setIsBuffering(false);
-							syncKeepAliveAudio(true);
+							if (videoRevealTimerRef.current) window.clearTimeout(videoRevealTimerRef.current);
+							videoRevealTimerRef.current = window.setTimeout(() => {
+								videoRevealTimerRef.current = null;
+								if (!cancelled && isPlayingRef.current) setHasStartedPlaying(true);
+							}, 280);
 							try {
+								if (audioActiveRef.current) ev.target.mute();
+								else {
+									if (ev.target.isMuted?.()) ev.target.unMute();
+									const vol = ev.target.getVolume?.();
+									if (typeof vol === "number" && vol > 10) savedVolumeRef.current = vol;
+									else ev.target.setVolume?.(savedVolumeRef.current || 100);
+								}
 								const dur = ev.target.getDuration();
 								if (Number.isFinite(dur) && dur > 0) setDuration(dur);
 								if (playbackRateRef.current !== 1) ev.target.setPlaybackRate(playbackRateRef.current);
 							} catch {}
 						} else if (state === 2) {
+							if (audioActiveRef.current && !userPausedRef.current) return;
 							if (!userPausedRef.current && backgroundPlayRef.current) {
 								try {
+									ev.target.unMute();
+									ev.target.setVolume(savedVolumeRef.current || 100);
 									ev.target.playVideo();
 								} catch {}
-								syncKeepAliveAudio(true);
 								return;
 							}
 							isPlayingRef.current = false;
 							setIsPlaying(false);
 							setIsBuffering(false);
-							syncKeepAliveAudio(false);
 						} else if (state === 3) {
-							if (!userPausedRef.current) setIsBuffering(true);
+							if (!userPausedRef.current && !audioActiveRef.current) setIsBuffering(true);
 						} else if (state === 0) {
+							if (audioActiveRef.current) {
+								const audioElTime = audioControlsRef.current?.getCurrentTime() ?? 0;
+								const audioElDur = audioControlsRef.current?.getDuration() ?? 0;
+								if (audioElDur > 0 && audioElTime < audioElDur - 1.5) return;
+							}
 							isPlayingRef.current = false;
 							setHasEnded(true);
 							setIsPlaying(false);
 							setIsBuffering(false);
-							if (autoPlayRef.current || backgroundPlayRef.current) handlePlayNext();
-							else syncKeepAliveAudio(false);
+							if ((autoPlayRef.current || backgroundPlayRef.current) && lastAutoAdvanceVideoIdRef.current !== videoRef.current.id) {
+								lastAutoAdvanceVideoIdRef.current = videoRef.current.id;
+								handlePlayNext();
+							} else if (!autoPlayRef.current && !backgroundPlayRef.current) audioControlsRef.current?.pause();
 						}
 					},
 					onError: () => {
-						if (!cancelled) setIsBuffering(false);
+						if (cancelled) return;
+						setIsBuffering(false);
+						if (audioActiveRef.current) return;
+						if (!userPausedRef.current && (autoPlayRef.current || backgroundPlayRef.current) && consecutiveErrorCountRef.current < 5) {
+							consecutiveErrorCountRef.current += 1;
+							window.setTimeout(() => {
+								if (!cancelled && !userPausedRef.current) handlePlayNext();
+							}, 500);
+						}
 					}
 				}
 			});
+			const createdIframe = ytHostRef.current?.querySelector("iframe");
+			if (createdIframe) {
+				createdIframe.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
+				createdIframe.setAttribute("playsinline", "1");
+				createdIframe.setAttribute("webkit-playsinline", "true");
+				createdIframe.setAttribute("tabindex", "-1");
+				createdIframe.style.pointerEvents = "none";
+				createdIframe.style.userSelect = "none";
+			}
 			ytPlayerRef.current = player;
 		}).catch(() => {
 			if (!cancelled) setIsBuffering(false);
@@ -54073,10 +55944,15 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 				ytPlayerRef.current?.destroy();
 			} catch {}
 			ytPlayerRef.current = null;
-			syncKeepAliveAudio(false);
+			audioControlsRef.current?.pause();
 		};
-	}, [handlePlayNext, syncKeepAliveAudio]);
+	}, [handlePlayNext]);
 	(0, import_react.useEffect)(() => {
+		lastAutoAdvanceVideoIdRef.current = null;
+		if (videoRevealTimerRef.current) {
+			window.clearTimeout(videoRevealTimerRef.current);
+			videoRevealTimerRef.current = null;
+		}
 		setAvatarFailed(false);
 		setHasStartedPlaying(false);
 		setHasEnded(false);
@@ -54093,7 +55969,6 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 					isPlayingRef.current = true;
 					ytPlayerRef.current.loadVideoById(video.id);
 					setIsPlaying(true);
-					syncKeepAliveAudio(true);
 				} else {
 					userPausedRef.current = true;
 					isPlayingRef.current = false;
@@ -54102,24 +55977,44 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 				}
 			} catch {}
 		}
-	}, [video.id, syncKeepAliveAudio]);
+	}, [video.id]);
 	(0, import_react.useEffect)(() => {
 		const timer = window.setInterval(() => {
 			const player = ytPlayerRef.current;
 			if (!player || !playerReadyRef.current || isSeekingRef.current) return;
 			try {
+				const frac = player.getVideoLoadedFraction();
+				if (Number.isFinite(frac) && frac >= 0) setBufferedRatio(Math.min(1, frac));
+				if (audioActiveRef.current) {
+					if (!document.hidden && !userPausedRef.current) {
+						if (!player.isMuted?.()) player.mute();
+					}
+					return;
+				}
 				const ct = player.getCurrentTime();
 				const dur = player.getDuration();
-				const frac = player.getVideoLoadedFraction();
 				if (Number.isFinite(ct) && ct >= 0) setCurrentTime(ct);
 				if (Number.isFinite(dur) && dur > 0) setDuration(dur);
-				if (Number.isFinite(frac) && frac >= 0) setBufferedRatio(Math.min(1, frac));
+				if (dur > 10 && ct >= dur - .55 && !userPausedRef.current && (autoPlayRef.current || backgroundPlayRef.current) && lastAutoAdvanceVideoIdRef.current !== videoRef.current.id) {
+					lastAutoAdvanceVideoIdRef.current = videoRef.current.id;
+					setHasEnded(true);
+					handlePlayNext();
+					return;
+				}
 				if (Date.now() - lastUserActionAtRef.current > 1200) {
 					const st = player.getPlayerState();
 					if (st === 1 && !isPlayingRef.current && !userPausedRef.current) {
 						isPlayingRef.current = true;
 						setIsPlaying(true);
 						setIsBuffering(false);
+					} else if (st === 2 && !userPausedRef.current && backgroundPlayRef.current) {
+						player.unMute();
+						if ((player.getVolume?.() ?? 0) < 10) player.setVolume(savedVolumeRef.current || 100);
+						player.playVideo();
+					} else if (st === 0 && (autoPlayRef.current || backgroundPlayRef.current) && lastAutoAdvanceVideoIdRef.current !== videoRef.current.id) {
+						lastAutoAdvanceVideoIdRef.current = videoRef.current.id;
+						setHasEnded(true);
+						handlePlayNext();
 					} else if ((st === 2 || st === 0) && isPlayingRef.current) {
 						isPlayingRef.current = false;
 						setIsPlaying(false);
@@ -54129,7 +56024,7 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 			} catch {}
 		}, 250);
 		return () => window.clearInterval(timer);
-	}, []);
+	}, [handlePlayNext]);
 	(0, import_react.useEffect)(() => {
 		let active = true;
 		setExtraRelatedVideos([]);
@@ -54150,7 +56045,11 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 		if (loadingMoreRelated || !hasMoreRelated) return;
 		setLoadingMoreRelated(true);
 		try {
-			const excludeIds = [video.id, ...upNextRef.current.map((v) => v.id)];
+			const excludeIds = Array.from(/* @__PURE__ */ new Set([
+				video.id,
+				...playedIdsRef.current,
+				...orderedQueueRef.current.map((v) => v.id)
+			]));
 			const res = await fetchRelatedVideosPage({
 				video,
 				page: relatedPage,
@@ -54197,97 +56096,89 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 		loadingMoreRelated,
 		upNextList.length
 	]);
-	(0, import_react.useEffect)(() => {
-		let backgroundWatchdogInterval = null;
-		const burstTimers = [];
-		const clearWatchdog = () => {
-			if (backgroundWatchdogInterval !== null) {
-				window.clearInterval(backgroundWatchdogInterval);
-				backgroundWatchdogInterval = null;
-			}
-			while (burstTimers.length > 0) {
-				const id = burstTimers.pop();
-				if (id !== void 0) window.clearTimeout(id);
-			}
-		};
-		const ensureContinuousPlayback = () => {
-			if (!backgroundPlayRef.current || userPausedRef.current) return;
-			if (Date.now() - lastUserActionAtRef.current < 1200) return;
-			syncKeepAliveAudio(true);
-			const player = ytPlayerRef.current;
-			if (!player || !playerReadyRef.current) return;
-			try {
-				const st = player.getPlayerState();
-				if (st === 2 || st === -1 || st === 5) player.playVideo();
-				else if (st === 0 && (autoPlayRef.current || backgroundPlayRef.current)) handlePlayNext();
-				if (typeof navigator !== "undefined" && "mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
+	const handleAudioActiveChange = (0, import_react.useCallback)((active) => {
+		audioActiveRef.current = active;
+		const player = ytPlayerRef.current;
+		if (active) {
+			setIsBuffering(false);
+			if (player && playerReadyRef.current) try {
+				if (player.getPlayerState() === 1) setHasStartedPlaying(true);
+				player.mute();
+				const ytTime = player.getCurrentTime();
+				const audioTime = audioControlsRef.current?.getCurrentTime() ?? 0;
+				if (!document.hidden && Number.isFinite(ytTime) && ytTime > .4 && audioTime < .4) audioControlsRef.current?.seekTo(ytTime);
+				else if (!document.hidden && Math.abs(ytTime - audioTime) > .45) player.seekTo(audioTime, true);
 			} catch {}
-		};
-		const engageBackgroundGuard = () => {
-			if (!backgroundPlayRef.current || userPausedRef.current) return;
-			clearWatchdog();
-			syncKeepAliveAudio(true);
-			[
-				60,
-				220,
-				500,
-				1e3,
-				1800
-			].forEach((delay) => {
-				burstTimers.push(window.setTimeout(ensureContinuousPlayback, delay));
-			});
-			backgroundWatchdogInterval = window.setInterval(ensureContinuousPlayback, 1e3);
-		};
-		const antiIdleHeartbeat = window.setInterval(() => {
-			if (!userPausedRef.current && backgroundPlayRef.current) ensureContinuousPlayback();
-		}, 3500);
-		const onVisibilityChange = () => {
-			if (document.hidden) engageBackgroundGuard();
-			else {
-				clearWatchdog();
-				if (!userPausedRef.current) {
-					syncScreenWakeLock(true);
-					if (backgroundPlayRef.current) ensureContinuousPlayback();
-				}
+		} else if (player && playerReadyRef.current) try {
+			player.unMute();
+			player.setVolume(savedVolumeRef.current || 100);
+		} catch {}
+	}, []);
+	const handleAudioTimeUpdate = (0, import_react.useCallback)((ct, dur) => {
+		if (!isSeekingRef.current) {
+			if (Number.isFinite(ct) && ct >= 0) setCurrentTime(ct);
+			if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+		}
+		if (!document.hidden && isPlayingRef.current && !userPausedRef.current) {
+			const player = ytPlayerRef.current;
+			if (player && playerReadyRef.current) try {
+				if (!player.isMuted?.()) player.mute();
+				const ytTime = player.getCurrentTime();
+				if (Number.isFinite(ytTime) && Math.abs(ytTime - ct) > .5) player.seekTo(ct, true);
+			} catch {}
+		}
+	}, []);
+	const handleAudioEnded = (0, import_react.useCallback)(() => {
+		setHasEnded(true);
+		if ((autoPlayRef.current || backgroundPlayRef.current) && lastAutoAdvanceVideoIdRef.current !== videoRef.current.id) {
+			lastAutoAdvanceVideoIdRef.current = videoRef.current.id;
+			handlePlayNext();
+		} else {
+			isPlayingRef.current = false;
+			setIsPlaying(false);
+		}
+	}, [handlePlayNext]);
+	const handleAudioError = (0, import_react.useCallback)(() => {
+		if (document.hidden && !userPausedRef.current && (autoPlayRef.current || backgroundPlayRef.current) && consecutiveErrorCountRef.current < 5 && lastAutoAdvanceVideoIdRef.current !== videoRef.current.id) {
+			consecutiveErrorCountRef.current += 1;
+			lastAutoAdvanceVideoIdRef.current = videoRef.current.id;
+			handlePlayNext();
+		}
+	}, [handlePlayNext]);
+	const handlePlaybackStateSync = (0, import_react.useCallback)((playing) => {
+		if (playing) {
+			if (userPausedRef.current && Date.now() - lastUserActionAtRef.current < 800) return;
+			userPausedRef.current = false;
+			isPlayingRef.current = true;
+			setIsPlaying(true);
+			setIsBuffering(false);
+		} else {
+			isPlayingRef.current = false;
+			setIsPlaying(false);
+			setIsBuffering(false);
+			const player = ytPlayerRef.current;
+			if (player && playerReadyRef.current) try {
+				if (player.getPlayerState() === 1) player.pauseVideo();
+			} catch {}
+		}
+	}, []);
+	const handleVisibilitySync = (0, import_react.useCallback)((hidden, audioActive) => {
+		if (hidden || userPausedRef.current) return;
+		const player = ytPlayerRef.current;
+		if (!player || !playerReadyRef.current) return;
+		try {
+			if (audioActive) {
+				const audioTime = audioControlsRef.current?.getCurrentTime() ?? 0;
+				player.mute();
+				if (Number.isFinite(audioTime) && audioTime > 0) player.seekTo(audioTime, true);
+				player.playVideo();
+			} else {
+				player.unMute();
+				player.setVolume(savedVolumeRef.current || 100);
+				player.playVideo();
 			}
-		};
-		const onPageHide = () => {
-			engageBackgroundGuard();
-		};
-		const onPageShow = () => {
-			clearWatchdog();
-			if (!userPausedRef.current) {
-				syncScreenWakeLock(true);
-				if (backgroundPlayRef.current) ensureContinuousPlayback();
-			}
-		};
-		const onBlur = () => {
-			if (document.hidden || backgroundPlayRef.current) engageBackgroundGuard();
-		};
-		const onFreeze = () => {
-			engageBackgroundGuard();
-		};
-		document.addEventListener("visibilitychange", onVisibilityChange);
-		document.addEventListener("freeze", onFreeze);
-		document.addEventListener("resume", onPageShow);
-		window.addEventListener("pagehide", onPageHide);
-		window.addEventListener("pageshow", onPageShow);
-		window.addEventListener("blur", onBlur);
-		return () => {
-			document.removeEventListener("visibilitychange", onVisibilityChange);
-			document.removeEventListener("freeze", onFreeze);
-			document.removeEventListener("resume", onPageShow);
-			window.removeEventListener("pagehide", onPageHide);
-			window.removeEventListener("pageshow", onPageShow);
-			window.removeEventListener("blur", onBlur);
-			window.clearInterval(antiIdleHeartbeat);
-			clearWatchdog();
-		};
-	}, [
-		handlePlayNext,
-		syncKeepAliveAudio,
-		syncScreenWakeLock
-	]);
+		} catch {}
+	}, []);
 	(0, import_react.useEffect)(() => {
 		const onResize = () => {
 			setViewportSize({
@@ -54342,13 +56233,20 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 		isPlayingRef.current = true;
 		setHasEnded(false);
 		setIsPlaying(true);
+		let ytCurrentTime;
 		const player = ytPlayerRef.current;
 		if (player && playerReadyRef.current) try {
+			ytCurrentTime = player.getCurrentTime();
+			if (audioActiveRef.current) player.mute();
+			else {
+				player.unMute();
+				if ((player.getVolume?.() ?? 0) < 10) player.setVolume(savedVolumeRef.current || 100);
+			}
 			player.playVideo();
 			if (playbackRateRef.current !== 1) player.setPlaybackRate(playbackRateRef.current);
 		} catch {}
-		syncKeepAliveAudio(true);
-	}, [syncKeepAliveAudio]);
+		audioControlsRef.current?.play(audioActiveRef.current ? void 0 : ytCurrentTime);
+	}, []);
 	const pauseMedia = (0, import_react.useCallback)(() => {
 		if (pauseVerifyTimerRef.current) {
 			window.clearTimeout(pauseVerifyTimerRef.current);
@@ -54364,6 +56262,7 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 		setIsPlaying(false);
 		setIsBuffering(false);
 		setControlsVisible(true);
+		audioControlsRef.current?.pause();
 		const player = ytPlayerRef.current;
 		if (player && playerReadyRef.current) {
 			try {
@@ -54379,8 +56278,7 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 				} catch {}
 			}, 150);
 		}
-		syncKeepAliveAudio(false);
-	}, [syncKeepAliveAudio]);
+	}, []);
 	const handleTogglePlayPause = (0, import_react.useCallback)(() => {
 		let playerState = -1;
 		try {
@@ -54392,6 +56290,7 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 	const handleSelectPlaybackRate = (0, import_react.useCallback)((rate) => {
 		setPlaybackRate(rate);
 		setSpeedMenuOpen(false);
+		audioControlsRef.current?.setPlaybackRate(rate);
 		const player = ytPlayerRef.current;
 		if (player && playerReadyRef.current) try {
 			player.setPlaybackRate(rate);
@@ -54436,22 +56335,24 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 	]);
 	const handleSeekBy = (0, import_react.useCallback)((deltaSeconds) => {
 		const player = ytPlayerRef.current;
-		if (!player || !playerReadyRef.current) return;
+		const useAudio = audioActiveRef.current && audioControlsRef.current;
 		try {
-			const now = player.getCurrentTime();
-			const dur = player.getDuration();
+			const now = useAudio ? audioControlsRef.current.getCurrentTime() : player && playerReadyRef.current ? player.getCurrentTime() : 0;
+			const dur = useAudio ? audioControlsRef.current.getDuration() : player && playerReadyRef.current ? player.getDuration() : 0;
 			const target = Math.max(0, Math.min(dur > 0 ? dur : now + deltaSeconds, now + deltaSeconds));
-			player.seekTo(target, true);
+			audioControlsRef.current?.seekTo(target);
+			if (player && playerReadyRef.current) player.seekTo(target, true);
 			setCurrentTime(target);
 		} catch {}
 	}, []);
 	const handleSeekTo = (0, import_react.useCallback)((targetSeconds) => {
 		const player = ytPlayerRef.current;
-		if (!player || !playerReadyRef.current) return;
+		const useAudio = audioActiveRef.current && audioControlsRef.current;
 		try {
-			const dur = player.getDuration();
+			const dur = useAudio ? audioControlsRef.current.getDuration() : player && playerReadyRef.current ? player.getDuration() : 0;
 			const clamped = Math.max(0, Math.min(dur > 0 ? dur : targetSeconds, targetSeconds));
-			player.seekTo(clamped, true);
+			audioControlsRef.current?.seekTo(clamped);
+			if (player && playerReadyRef.current) player.seekTo(clamped, true);
 			setCurrentTime(clamped);
 		} catch {}
 	}, []);
@@ -54473,32 +56374,27 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 			try {
 				if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
 				else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) Promise.resolve(doc.webkitExitFullscreen()).catch(() => {});
-				if (!orientationLockedRef.current) screen.orientation?.unlock?.();
+				screen.orientation?.unlock?.();
 			} catch {}
 		}
 	}, [isFullscreen, videoDims.isVertical]);
-	const handleToggleOrientationLock = (0, import_react.useCallback)(() => {
-		const nextLocked = !orientationLockedRef.current;
-		setOrientationLocked(nextLocked);
+	const applyPlaybackMode = (0, import_react.useCallback)((nextMode) => {
+		setPlaybackMode(nextMode);
 		try {
-			const orientation = screen.orientation;
-			if (nextLocked) {
-				const targetOrientation = videoDims.isVertical ? "portrait" : "landscape";
-				orientation?.lock?.(targetOrientation).catch(() => {});
-				flashHudMessage(copy.orientationLocked);
-			} else {
-				orientation?.unlock?.();
-				flashHudMessage(copy.orientationUnlocked);
-			}
-		} catch {
-			flashHudMessage(nextLocked ? copy.orientationLocked : copy.orientationUnlocked);
-		}
+			localStorage.setItem(PLAYBACK_MODE_STORAGE_KEY, nextMode);
+		} catch {}
+		const modeLabel = nextMode === "repeat_all" ? copy.playbackRepeatAll : nextMode === "shuffle" ? copy.playbackShuffle : copy.playbackSequential;
+		flashHudMessage(modeLabel);
 	}, [
-		copy.orientationLocked,
-		copy.orientationUnlocked,
-		flashHudMessage,
-		videoDims.isVertical
+		copy.playbackRepeatAll,
+		copy.playbackSequential,
+		copy.playbackShuffle,
+		flashHudMessage
 	]);
+	const handleCyclePlaybackMode = (0, import_react.useCallback)(() => {
+		const nextMode = PLAYBACK_MODES[(PLAYBACK_MODES.indexOf(playbackModeRef.current) + 1) % PLAYBACK_MODES.length];
+		applyPlaybackMode(nextMode);
+	}, [applyPlaybackMode]);
 	const handleCloseToHomeClick = (0, import_react.useCallback)(() => {
 		if (isFullscreen) handleToggleFullscreen();
 		onGoHome();
@@ -54644,88 +56540,57 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 	};
 	const displayTitle = lang === "km" && video.titleKm ? video.titleKm : video.title;
 	const likeDisplayCount = video.likeCount + (currentRating === "like" ? 1 : 0);
-	(0, import_react.useEffect)(() => {
-		if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
-		try {
-			navigator.mediaSession.metadata = new MediaMetadata({
-				title: displayTitle,
-				artist: video.channelTitle,
-				album: "CamTube",
-				artwork: [
-					{
-						src: `https://i.ytimg.com/vi/${video.id}/mqdefault.jpg`,
-						sizes: "320x180",
-						type: "image/jpeg"
-					},
-					{
-						src: video.thumbnailUrl,
-						sizes: "480x360",
-						type: "image/jpeg"
-					},
-					{
-						src: `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`,
-						sizes: "480x360",
-						type: "image/jpeg"
-					}
-				]
-			});
-			navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
-			navigator.mediaSession.setActionHandler("play", playMedia);
-			navigator.mediaSession.setActionHandler("pause", pauseMedia);
-			navigator.mediaSession.setActionHandler("stop", pauseMedia);
-			navigator.mediaSession.setActionHandler("nexttrack", upNextList.length > 0 ? handlePlayNext : null);
-			navigator.mediaSession.setActionHandler("previoustrack", canPlayPrevious ? onPlayPrevious : null);
-			navigator.mediaSession.setActionHandler("seekbackward", (details) => {
-				handleSeekBy(-(details.seekOffset || 10));
-			});
-			navigator.mediaSession.setActionHandler("seekforward", (details) => {
-				handleSeekBy(details.seekOffset || 10);
-			});
-			navigator.mediaSession.setActionHandler("seekto", (details) => {
-				if (typeof details.seekTime === "number") handleSeekTo(details.seekTime);
-			});
-		} catch {}
-		return () => {
-			try {
-				navigator.mediaSession.setActionHandler("play", null);
-				navigator.mediaSession.setActionHandler("pause", null);
-				navigator.mediaSession.setActionHandler("stop", null);
-				navigator.mediaSession.setActionHandler("nexttrack", null);
-				navigator.mediaSession.setActionHandler("previoustrack", null);
-				navigator.mediaSession.setActionHandler("seekbackward", null);
-				navigator.mediaSession.setActionHandler("seekforward", null);
-				navigator.mediaSession.setActionHandler("seekto", null);
-			} catch {}
-		};
-	}, [
-		canPlayPrevious,
-		displayTitle,
-		handlePlayNext,
-		handleSeekBy,
-		handleSeekTo,
+	const isLiveVideo = video.duration?.trim().toUpperCase() === "LIVE";
+	const audioStreamUrl = (0, import_react.useMemo)(() => backgroundPlay && !isLiveVideo ? resolveApiUrl(`/api/youtube/audio/${encodeURIComponent(video.id)}`) : null, [
+		backgroundPlay,
+		isLiveVideo,
+		video.id
+	]);
+	const mediaArtwork = (0, import_react.useMemo)(() => [
+		{
+			src: `https://i.ytimg.com/vi/${video.id}/mqdefault.jpg`,
+			sizes: "320x180",
+			type: "image/jpeg"
+		},
+		{
+			src: video.thumbnailUrl,
+			sizes: "480x360",
+			type: "image/jpeg"
+		},
+		{
+			src: `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`,
+			sizes: "480x360",
+			type: "image/jpeg"
+		}
+	], [video.id, video.thumbnailUrl]);
+	const { audioRef: bgAudioRef, controls: bgAudioControls } = useBackgroundMediaSession({
+		enabled: backgroundPlay,
+		videoId: backgroundPlay && !isLiveVideo ? video.id : null,
+		audioUrl: audioStreamUrl,
 		isPlaying,
-		onPlayPrevious,
-		pauseMedia,
-		playMedia,
-		upNextList.length,
-		video.channelTitle,
-		video.id,
-		video.thumbnailUrl
-	]);
-	(0, import_react.useEffect)(() => {
-		if (typeof navigator === "undefined" || !("mediaSession" in navigator) || typeof navigator.mediaSession.setPositionState !== "function") return;
-		if (duration > 0 && currentTime >= 0 && currentTime <= duration) try {
-			navigator.mediaSession.setPositionState({
-				duration,
-				playbackRate,
-				position: currentTime
-			});
-		} catch {}
-	}, [
-		currentTime,
+		isUserPaused: () => userPausedRef.current,
+		title: displayTitle,
+		artist: video.channelTitle,
+		album: "CamTube",
+		artwork: mediaArtwork,
 		duration,
-		playbackRate
-	]);
+		currentTime,
+		playbackRate,
+		canPlayPrevious,
+		onAudioActiveChange: handleAudioActiveChange,
+		onAudioTimeUpdate: handleAudioTimeUpdate,
+		onAudioEnded: handleAudioEnded,
+		onAudioError: handleAudioError,
+		onPlaybackStateSync: handlePlaybackStateSync,
+		onPlay: playMedia,
+		onPause: pauseMedia,
+		onNext: handlePlayNext,
+		onPrevious: handlePlayPrevious,
+		onSeekBy: handleSeekBy,
+		onSeekTo: handleSeekTo,
+		onVisibilityChange: handleVisibilitySync
+	});
+	audioControlsRef.current = bgAudioControls.current;
 	const handleRateClick = async (target) => {
 		if (ratingBusy) return;
 		setRatingBusy(true);
@@ -54757,17 +56622,27 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 	const progressPercent = duration > 0 ? Math.min(100, currentTime / duration * 100) : 0;
 	const bufferedPercent = Math.min(100, bufferedRatio * 100);
 	/**
-	* Computes dynamic clipping stage geometry matching the video's native aspect ratio
-	* (landscape 16:9 or vertical 9:16) while clipping YouTube's top/bottom native chrome.
+	* Computes exact aspect-ratio containment geometry (`object-fit: contain` behavior for iframes)
+	* so both vertical (9:16) and horizontal (16:9 / 4:3 / 21:9) videos render in their full
+	* original proportions without cropping or cutting off subjects.
 	*/
 	const clipBoxStyle = (0, import_react.useMemo)(() => {
 		const targetRatio = Math.max(.45, Math.min(2.4, videoDims.aspectRatio || 16 / 9));
 		if (!isFullscreen) {
-			if (!minimized && videoDims.isVertical && inlineZoom === "original") return {
-				aspectRatio: `${targetRatio}`,
-				height: "100%",
-				maxWidth: "100%"
-			};
+			if (!minimized && inlineZoom === "original") {
+				if (videoDims.isVertical || targetRatio < 16 / 9) return {
+					aspectRatio: `${targetRatio}`,
+					height: "100%",
+					maxWidth: "100%",
+					maxHeight: "100%"
+				};
+				return {
+					aspectRatio: `${targetRatio}`,
+					width: "100%",
+					maxWidth: "100%",
+					maxHeight: "100%"
+				};
+			}
 			return;
 		}
 		if (fullscreenZoom === "fill") return {
@@ -54793,43 +56668,39 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 		viewportSize.w
 	]);
 	/**
-	* Aggressive overscan + vertical edge crop inside the overflow-hidden wrapper completely clips
-	* YouTube's top channel/title bar, top-left (i) badge, bottom-left overlay, and bottom-right
-	* "Watch on YouTube" watermark — in both landscape and vertical videos.
+	* Keeps the embedded YouTube frame at 1:1 uncropped dimensions in original mode (zero overscan)
+	* while still supporting explicit pinch-to-zoom fill mode.
 	*/
 	const videoFrameStyle = (0, import_react.useMemo)(() => {
 		const targetRatio = Math.max(.45, Math.min(2.4, videoDims.aspectRatio || 16 / 9));
-		const baseScale = videoDims.isVertical ? 1.22 : 1.24;
-		const fillInlineScale = videoDims.isVertical ? 1.38 : 1.38;
-		const extraHeightPx = videoDims.isVertical ? 240 : 280;
 		const transition = "transform 200ms cubic-bezier(0.16, 1, 0.3, 1)";
 		if (minimized) return {
 			width: "100%",
-			height: "calc(100% + 180px)",
-			transform: "scale(1.24)"
+			height: "100%",
+			transform: "none"
 		};
 		if (!isFullscreen) return {
 			width: "100%",
-			height: `calc(100% + ${extraHeightPx}px)`,
-			transform: inlineZoom === "fill" ? `scale(${fillInlineScale})` : `scale(${baseScale})`,
+			height: "100%",
+			transform: inlineZoom === "fill" ? "scale(1.18)" : "none",
 			transition
 		};
 		if (fullscreenZoom === "original") return {
 			width: "100%",
-			height: `calc(100% + ${extraHeightPx}px)`,
-			transform: `scale(${baseScale})`,
+			height: "100%",
+			transform: "none",
 			transition
 		};
 		if (viewportSize.w / Math.max(1, viewportSize.h) > targetRatio) return {
 			width: "100vw",
-			height: `${Math.ceil(viewportSize.w / targetRatio) + extraHeightPx}px`,
-			transform: `scale(${baseScale})`,
+			height: `${Math.ceil(viewportSize.w / targetRatio)}px`,
+			transform: "none",
 			transition
 		};
 		return {
 			width: `${Math.ceil(viewportSize.h * targetRatio)}px`,
-			height: `calc(100dvh + ${extraHeightPx}px)`,
-			transform: `scale(${baseScale})`,
+			height: "100dvh",
+			transform: "none",
 			transition
 		};
 	}, [
@@ -54838,13 +56709,11 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 		isFullscreen,
 		minimized,
 		videoDims.aspectRatio,
-		videoDims.isVertical,
 		viewportSize.h,
 		viewportSize.w
 	]);
 	const miniOpacity = miniDismissing ? 0 : miniDragY > 0 ? Math.max(.18, 1 - miniDragY / 135) : 1;
-	const showCleanPosterMask = !minimized && (!hasStartedPlaying && !isPlaying || hasEnded);
-	const showPausedNativeShield = !minimized && hasStartedPlaying && !isPlaying && !hasEnded;
+	const hideNativeIframe = !hasStartedPlaying || !isPlaying || hasEnded;
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		className: minimized ? "fixed bottom-nav-offset lg:bottom-4 left-2 right-2 lg:left-auto lg:right-5 lg:w-[420px] z-40" : "w-full max-w-[1440px] mx-auto pb-8 pt-0 mt-0 overflow-x-hidden",
 		style: minimized ? {
@@ -54876,11 +56745,10 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 			if (e.pointerType === "mouse") endMiniDrag();
 		} : void 0,
 		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("audio", {
-			ref: keepAliveAudioRef,
-			loop: true,
+			ref: bgAudioRef,
 			playsInline: true,
 			preload: "auto",
-			className: "hidden",
+			className: "sr-only pointer-events-none",
 			"webkit-playsinline": "true"
 		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: minimized ? "relative rounded-2xl bg-[#161616]/95 dark:bg-[#1E1E1E]/95 text-white backdrop-blur-md border border-white/10 shadow-2xl overflow-hidden select-none" : "grid grid-cols-1 lg:grid-cols-12 lg:gap-6 lg:px-6 items-start",
@@ -54957,29 +56825,25 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 							} : void 0,
 							className: isFullscreen ? "fixed inset-0 z-[100] w-screen h-dvh bg-black flex items-center justify-center overflow-hidden select-none" : minimized ? "relative w-24 sm:w-28 aspect-video rounded-lg overflow-hidden bg-black shrink-0 shadow-sm" : "sticky top-0 z-30 w-full bg-black pt-safe lg:static lg:rounded-b-2xl overflow-hidden shadow-md select-none",
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: isFullscreen ? "relative w-full h-full flex items-center justify-center overflow-hidden bg-black" : minimized ? "relative w-full aspect-video bg-black overflow-hidden" : videoDims.isVertical ? "relative w-full h-[64dvh] sm:h-[68dvh] max-h-[620px] flex items-center justify-center bg-black overflow-hidden" : "relative w-full aspect-video bg-black overflow-hidden",
+								className: isFullscreen ? "relative w-full h-full flex items-center justify-center overflow-hidden bg-black" : minimized ? "relative w-full aspect-video flex items-center justify-center bg-black overflow-hidden" : videoDims.isVertical ? "relative w-full h-[64dvh] sm:h-[68dvh] max-h-[620px] flex items-center justify-center bg-black overflow-hidden" : "relative w-full aspect-video flex items-center justify-center bg-black overflow-hidden",
 								children: [
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 										style: clipBoxStyle,
-										className: isFullscreen || !minimized && videoDims.isVertical && inlineZoom === "original" ? "relative flex items-center justify-center overflow-hidden bg-black" : "absolute inset-0 flex items-center justify-center overflow-hidden bg-black",
+										className: isFullscreen || !minimized && inlineZoom === "original" ? "relative flex items-center justify-center overflow-hidden bg-black" : "absolute inset-0 flex items-center justify-center overflow-hidden bg-black",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 											ref: ytHostRef,
 											style: videoFrameStyle,
-											className: "pointer-events-none shrink-0 [&>iframe]:w-full [&>iframe]:h-full [&>iframe]:border-0 [&>iframe]:pointer-events-none"
+											className: `pointer-events-none shrink-0 transition-opacity duration-200 [&>iframe]:w-full [&>iframe]:h-full [&>iframe]:object-contain [&>iframe]:border-0 [&>iframe]:pointer-events-none ${hideNativeIframe ? "opacity-0 invisible" : "opacity-100 visible"}`
 										})
 									}),
-									showCleanPosterMask && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "absolute inset-0 z-[5] bg-black pointer-events-none",
+									hideNativeIframe && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "absolute inset-0 z-[5] bg-black pointer-events-none flex items-center justify-center",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
 											src: video.thumbnailUrl,
 											alt: displayTitle,
 											referrerPolicy: "no-referrer",
-											className: "w-full h-full object-cover opacity-80"
+											className: "w-full h-full object-contain opacity-90"
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-0 bg-black/35" })]
-									}),
-									showPausedNativeShield && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "absolute inset-0 z-[5] pointer-events-none bg-black/50 backdrop-blur-[2px]",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/95 via-black/70 to-transparent" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent" })]
 									}),
 									!minimized && zoomHudText && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 										role: "status",
@@ -55030,7 +56894,7 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 														type: "button",
 														onClick: () => {
-															if (canPlayPrevious) onPlayPrevious();
+															if (canPlayPrevious) handlePlayPrevious();
 															else handleSeekTo(0);
 															revealControls();
 														},
@@ -55048,7 +56912,7 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 													}),
 													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 														type: "button",
-														disabled: upNextList.length === 0,
+														disabled: upNextList.length === 0 && !(playbackMode === "repeat_all" && orderedQueuePool.length > 1) && !hasMoreRelated,
 														onClick: handlePlayNext,
 														"aria-label": copy.playNext,
 														title: copy.playNext,
@@ -55170,12 +57034,11 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 															}),
 															/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 																type: "button",
-																onClick: handleToggleOrientationLock,
-																"aria-pressed": orientationLocked,
-																"aria-label": copy.orientationLock,
-																title: copy.orientationLock,
-																className: `relative w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center transition-colors cursor-pointer ${orientationLocked ? "text-white bg-white/15" : "text-white/85"}`,
-																children: [orientationLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LockOpen, { className: "w-4 h-4" }), orientationLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute bottom-1.5 inset-x-2.5 h-0.5 rounded-full bg-[#FF0000]" })]
+																onClick: handleCyclePlaybackMode,
+																"aria-label": `${copy.playbackMode}: ${playbackMode === "repeat_all" ? copy.playbackRepeatAll : playbackMode === "shuffle" ? copy.playbackShuffle : copy.playbackSequential}`,
+																title: playbackMode === "repeat_all" ? copy.playbackRepeatAll : playbackMode === "shuffle" ? copy.playbackShuffle : copy.playbackSequential,
+																className: `relative w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center transition-colors cursor-pointer ${playbackMode !== "sequential" ? "text-white bg-white/15" : "text-white/85"}`,
+																children: [playbackMode === "repeat_all" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Repeat, { className: "w-4 h-4" }) : playbackMode === "shuffle" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shuffle, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ListOrdered, { className: "w-4 h-4" }), playbackMode !== "sequential" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute bottom-1.5 inset-x-2.5 h-0.5 rounded-full bg-[#FF0000]" })]
 															}),
 															/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 																type: "button",
@@ -55365,9 +57228,47 @@ var VideoPlayerView = ({ lang, video, currentRating, isSubscribed, isInWatchLate
 				!minimized && !isFullscreen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", {
 					className: "lg:col-span-4 px-3.5 sm:px-5 lg:px-0 mt-4 lg:mt-4 space-y-3 min-w-0",
 					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-							className: "text-sm sm:text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
-							children: copy.upNext
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center justify-between gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+								className: "text-sm sm:text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]",
+								children: copy.upNext
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								role: "group",
+								"aria-label": copy.playbackMode,
+								className: "inline-flex items-center rounded-full bg-[#F2F2F2] dark:bg-[#272727] p-0.5",
+								children: [
+									{
+										id: "sequential",
+										label: copy.playbackSequential,
+										Icon: ListOrdered
+									},
+									{
+										id: "repeat_all",
+										label: copy.playbackRepeatAll,
+										Icon: Repeat
+									},
+									{
+										id: "shuffle",
+										label: copy.playbackShuffle,
+										Icon: Shuffle
+									}
+								].map(({ id, label, Icon }) => {
+									const active = playbackMode === id;
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => applyPlaybackMode(id),
+										"aria-pressed": active,
+										"aria-label": label,
+										title: label,
+										className: `inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${active ? "bg-[#FF0000] text-white shadow-xs" : "text-[#606060] dark:text-[#AAAAAA] hover:text-[#0F0F0F] dark:hover:text-white"}`,
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { className: "w-3.5 h-3.5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "hidden sm:inline",
+											children: label
+										})]
+									}, id);
+								})
+							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 							className: "space-y-3",
@@ -55542,24 +57443,19 @@ function useStatusBarTheme(darkMode, forceBlack = false) {
 function getSpeechRecognitionConstructor() {
 	if (typeof window === "undefined") return null;
 	const win = window;
-	return win.SpeechRecognition || win.webkitSpeechRecognition || null;
+	return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
-function mapErrorCode(rawError) {
-	switch (rawError) {
-		case "not-allowed":
-		case "service-not-allowed": return "not-allowed";
-		case "no-speech": return "no-speech";
-		case "audio-capture": return "audio-capture";
-		case "network": return "network";
-		default: return "unknown";
-	}
-}
+/**
+* Standard one-off Web Speech Recognition hook for search-bar voice search
+* supporting Khmer (km-KH) and English (en-US).
+*/
 function useVoiceSearch({ lang, onInterimResult, onFinalResult, onError }) {
 	const [isListening, setIsListening] = (0, import_react.useState)(false);
 	const [interimTranscript, setInterimTranscript] = (0, import_react.useState)("");
 	const recognitionRef = (0, import_react.useRef)(null);
 	const latestTranscriptRef = (0, import_react.useRef)("");
-	const committedFinalRef = (0, import_react.useRef)(false);
+	const finalizedRef = (0, import_react.useRef)(false);
+	const fallbackAttemptedRef = (0, import_react.useRef)(false);
 	const onInterimRef = (0, import_react.useRef)(onInterimResult);
 	const onFinalRef = (0, import_react.useRef)(onFinalResult);
 	const onErrorRef = (0, import_react.useRef)(onError);
@@ -55569,76 +57465,87 @@ function useVoiceSearch({ lang, onInterimResult, onFinalResult, onError }) {
 	const isSupported = getSpeechRecognitionConstructor() !== null;
 	const recognitionLang = lang === "km" ? "km-KH" : "en-US";
 	const stopListening = (0, import_react.useCallback)(() => {
-		const active = recognitionRef.current;
-		if (active) try {
-			active.stop();
-		} catch {
-			try {
-				active.abort();
-			} catch {}
-		}
+		const rec = recognitionRef.current;
+		recognitionRef.current = null;
+		if (rec) try {
+			rec.onresult = null;
+			rec.onerror = null;
+			rec.onend = null;
+			rec.stop();
+		} catch {}
 		setIsListening(false);
+		setInterimTranscript("");
 	}, []);
-	const startListening = (0, import_react.useCallback)(() => {
-		const RecognitionCtor = getSpeechRecognitionConstructor();
-		if (!RecognitionCtor) {
+	const launchRecognition = (0, import_react.useCallback)((targetLang) => {
+		const SpeechRecCtor = getSpeechRecognitionConstructor();
+		if (!SpeechRecCtor) {
 			onErrorRef.current?.("unsupported");
 			return;
 		}
 		if (recognitionRef.current) {
 			try {
+				recognitionRef.current.onresult = null;
+				recognitionRef.current.onerror = null;
+				recognitionRef.current.onend = null;
 				recognitionRef.current.abort();
 			} catch {}
 			recognitionRef.current = null;
 		}
-		const recognition = new RecognitionCtor();
-		recognition.lang = recognitionLang;
+		const recognition = new SpeechRecCtor();
+		recognition.lang = targetLang;
 		recognition.continuous = false;
 		recognition.interimResults = true;
 		recognition.maxAlternatives = 1;
 		latestTranscriptRef.current = "";
-		committedFinalRef.current = false;
-		setInterimTranscript("");
+		finalizedRef.current = false;
 		recognition.onstart = () => {
 			setIsListening(true);
+			setInterimTranscript("");
 		};
 		recognition.onresult = (event) => {
 			let finalChunk = "";
 			let interimChunk = "";
-			for (let i = event.resultIndex; i < event.results.length; i++) {
-				const result = event.results[i];
-				const transcript = result?.[0]?.transcript ?? "";
-				if (result.isFinal) finalChunk += transcript;
-				else interimChunk += transcript;
+			for (let i = event.resultIndex; i < event.results.length; i += 1) {
+				const res = event.results[i];
+				const piece = res?.[0]?.transcript ?? "";
+				if (res?.isFinal) finalChunk += piece;
+				else interimChunk += piece;
 			}
-			const combined = (finalChunk || interimChunk).normalize("NFC").replace(/\s+/g, " ").trim();
+			const combined = (finalChunk || interimChunk).normalize("NFC").trim();
 			if (!combined) return;
 			latestTranscriptRef.current = combined;
 			setInterimTranscript(combined);
 			onInterimRef.current?.(combined);
-			if (finalChunk.trim() && !committedFinalRef.current) {
-				committedFinalRef.current = true;
-				onFinalRef.current(combined);
-				try {
-					recognition.stop();
-				} catch {}
+			if (finalChunk.trim()) {
+				finalizedRef.current = true;
+				const finalText = finalChunk.normalize("NFC").trim();
+				onFinalRef.current(finalText);
 			}
 		};
 		recognition.onerror = (event) => {
-			const errCode = event.error || "";
+			const errCode = (event.error || "").toLowerCase();
+			if ((errCode === "language-not-supported" || errCode === "service-not-allowed") && targetLang === "km-KH" && !fallbackAttemptedRef.current) {
+				fallbackAttemptedRef.current = true;
+				launchRecognition("en-US");
+				return;
+			}
 			if (errCode === "aborted") {
 				setIsListening(false);
 				return;
 			}
 			setIsListening(false);
-			onErrorRef.current?.(mapErrorCode(errCode));
+			setInterimTranscript("");
+			if (errCode === "not-allowed" || errCode === "service-not-allowed") onErrorRef.current?.("not-allowed");
+			else if (errCode === "no-speech") onErrorRef.current?.("no-speech");
+			else if (errCode === "network") onErrorRef.current?.("network");
+			else onErrorRef.current?.("unknown");
 		};
 		recognition.onend = () => {
-			setIsListening(false);
 			recognitionRef.current = null;
+			setIsListening(false);
 			const pending = latestTranscriptRef.current.trim();
-			if (pending && !committedFinalRef.current) {
-				committedFinalRef.current = true;
+			if (!finalizedRef.current && pending) {
+				finalizedRef.current = true;
 				onFinalRef.current(pending);
 			}
 			setInterimTranscript("");
@@ -55651,7 +57558,11 @@ function useVoiceSearch({ lang, onInterimResult, onFinalResult, onError }) {
 			setIsListening(false);
 			onErrorRef.current?.("unknown");
 		}
-	}, [recognitionLang]);
+	}, []);
+	const startListening = (0, import_react.useCallback)(() => {
+		fallbackAttemptedRef.current = false;
+		launchRecognition(recognitionLang);
+	}, [launchRecognition, recognitionLang]);
 	const toggleListening = (0, import_react.useCallback)(() => {
 		if (isListening) stopListening();
 		else startListening();
@@ -55852,6 +57763,7 @@ function getPersonalizedInterestKeywords(count = 2, rotate = false) {
 	return picked;
 }
 // src/App.tsx
+var CHANNEL_NOTIFY_STORAGE_KEY = "camtube_channel_notifications_v1";
 var AUTOPLAY_STORAGE_KEY = "camtube_autoplay";
 var LEGACY_AUTOPLAY_STORAGE_KEY = "khmtube_autoplay";
 var BGPLAY_STORAGE_KEY = "camtube_bg_play";
@@ -55889,6 +57801,25 @@ function App() {
 	const [committedQuery, setCommittedQuery] = (0, import_react.useState)("");
 	const [category, setCategory] = (0, import_react.useState)("all");
 	const [activeChannelFilter, setActiveChannelFilter] = (0, import_react.useState)(null);
+	const [channelMeta, setChannelMeta] = (0, import_react.useState)(null);
+	const [channelVideos, setChannelVideos] = (0, import_react.useState)([]);
+	const [channelPlaylists, setChannelPlaylists] = (0, import_react.useState)([]);
+	const [channelNextPageToken, setChannelNextPageToken] = (0, import_react.useState)(null);
+	const [channelHasMore, setChannelHasMore] = (0, import_react.useState)(false);
+	const [loadingChannel, setLoadingChannel] = (0, import_react.useState)(false);
+	const [loadingMoreChannel, setLoadingMoreChannel] = (0, import_react.useState)(false);
+	const [channelRefreshTick, setChannelRefreshTick] = (0, import_react.useState)(0);
+	const [channelNotifications, setChannelNotifications] = (0, import_react.useState)(() => {
+		try {
+			const raw = window.localStorage.getItem(CHANNEL_NOTIFY_STORAGE_KEY);
+			if (!raw) return {};
+			const parsed = JSON.parse(raw);
+			return parsed && typeof parsed === "object" ? parsed : {};
+		} catch {
+			return {};
+		}
+	});
+	const channelReturnStackRef = (0, import_react.useRef)([]);
 	const [searchShorts, setSearchShorts] = (0, import_react.useState)([]);
 	const [videos, setVideos] = (0, import_react.useState)([]);
 	const videosRef = (0, import_react.useRef)([]);
@@ -56016,33 +57947,6 @@ function App() {
 		setLoadingVideos(true);
 		setNextPageToken(null);
 		setHasMoreVideos(false);
-		if (activeChannelFilter) {
-			setSearchShorts([]);
-			fetchChannelUploads(activeChannelFilter.channelId).then(async (res) => {
-				if (!active) return;
-				if (res.items.length > 0) {
-					const regularOnly = res.items.filter((v) => isRegularLongFormVideo(v));
-					setVideos(regularOnly);
-					mergeDetectedShorts(res.items);
-					return;
-				}
-				const searchFallback = await searchVideos(activeChannelFilter.channelTitle, "all", { refresh: true });
-				if (!active) return;
-				const regularFallback = searchFallback.items.filter((v) => isRegularLongFormVideo(v));
-				setVideos(regularFallback);
-				mergeDetectedShorts([...searchFallback.items, ...searchFallback.shorts ?? []]);
-				setNextPageToken(searchFallback.nextPageToken ?? null);
-				setHasMoreVideos(Boolean(searchFallback.hasMore && searchFallback.nextPageToken));
-			}).catch((err) => {
-				if (!active) return;
-				notify(err instanceof Error ? err.message : "Failed loading channel videos", "error");
-			}).finally(() => {
-				if (active) setLoadingVideos(false);
-			});
-			return () => {
-				active = false;
-			};
-		}
 		const isFreshHomeDiscovery = !committedQuery && category === "all";
 		const personalizedInterests = isFreshHomeDiscovery ? getPersonalizedInterestKeywords(2, false) : void 0;
 		searchVideos(committedQuery, category, isFreshHomeDiscovery ? {
@@ -56073,9 +57977,98 @@ function App() {
 			active = false;
 		};
 	}, [
-		activeChannelFilter,
 		committedQuery,
 		category,
+		mergeDetectedShorts
+	]);
+	(0, import_react.useEffect)(() => {
+		if (!activeChannelFilter) return;
+		let active = true;
+		setLoadingChannel(true);
+		setChannelVideos([]);
+		setChannelPlaylists([]);
+		setChannelMeta(null);
+		setChannelNextPageToken(null);
+		setChannelHasMore(false);
+		fetchChannelUploads(activeChannelFilter.channelId, {
+			channelTitle: activeChannelFilter.channelTitle,
+			refresh: channelRefreshTick > 0
+		}).then(async (res) => {
+			if (!active) return;
+			setChannelMeta(res.channel);
+			setChannelPlaylists(res.playlists);
+			if (res.items.length > 0) {
+				setChannelVideos(res.items);
+				setChannelNextPageToken(res.nextPageToken ?? null);
+				setChannelHasMore(Boolean(res.hasMore && res.nextPageToken));
+				mergeDetectedShorts(res.items);
+				return;
+			}
+			const searchFallback = await searchVideos(activeChannelFilter.channelTitle, "all", { refresh: true });
+			if (!active) return;
+			const mergedFallbackMap = /* @__PURE__ */ new Map();
+			for (const item of [...searchFallback.items, ...searchFallback.shorts ?? []]) if (!mergedFallbackMap.has(item.id)) mergedFallbackMap.set(item.id, item);
+			const allFallback = Array.from(mergedFallbackMap.values());
+			setChannelVideos(allFallback);
+			setChannelMeta((prev) => ({
+				channelId: activeChannelFilter.channelId,
+				channelTitle: prev?.channelTitle || activeChannelFilter.channelTitle,
+				avatarUrl: prev?.avatarUrl || activeChannelFilter.channelAvatarUrl || "",
+				bannerUrl: prev?.bannerUrl || "",
+				subscriberCount: prev?.subscriberCount || activeChannelFilter.subscriberCount || "",
+				totalVideoCount: Math.max(prev?.totalVideoCount || 0, allFallback.length),
+				description: prev?.description || "",
+				uploadsPlaylistId: prev?.uploadsPlaylistId || activeChannelFilter.uploadsPlaylistId || ""
+			}));
+			mergeDetectedShorts(allFallback);
+		}).catch((err) => {
+			if (!active) return;
+			notify(err instanceof Error ? err.message : "Failed loading channel videos", "error");
+		}).finally(() => {
+			if (active) setLoadingChannel(false);
+		});
+		return () => {
+			active = false;
+		};
+	}, [
+		activeChannelFilter,
+		channelRefreshTick,
+		mergeDetectedShorts
+	]);
+	const handleLoadMoreChannelVideos = (0, import_react.useCallback)(async () => {
+		if (!activeChannelFilter || loadingChannel || loadingMoreChannel || !channelHasMore || !channelNextPageToken) return;
+		setLoadingMoreChannel(true);
+		try {
+			const res = await fetchChannelUploads(activeChannelFilter.channelId, {
+				channelTitle: activeChannelFilter.channelTitle,
+				pageToken: channelNextPageToken
+			});
+			if (res.items.length > 0) {
+				setChannelVideos((prev) => {
+					const seen = new Set(prev.map((v) => v.id));
+					const additions = res.items.filter((item) => !seen.has(item.id));
+					const combined = additions.length > 0 ? [...prev, ...additions] : prev;
+					setChannelMeta((metaPrev) => metaPrev ? {
+						...metaPrev,
+						totalVideoCount: Math.max(metaPrev.totalVideoCount, combined.length)
+					} : metaPrev);
+					return combined;
+				});
+				mergeDetectedShorts(res.items);
+			}
+			setChannelNextPageToken(res.nextPageToken ?? null);
+			setChannelHasMore(Boolean(res.hasMore && res.nextPageToken));
+		} catch {
+			setChannelHasMore(false);
+		} finally {
+			setLoadingMoreChannel(false);
+		}
+	}, [
+		activeChannelFilter,
+		channelHasMore,
+		channelNextPageToken,
+		loadingChannel,
+		loadingMoreChannel,
 		mergeDetectedShorts
 	]);
 	const handleLoadMoreVideos = (0, import_react.useCallback)(async () => {
@@ -56342,23 +58335,96 @@ function App() {
 		});
 	}, [clientUserKey]);
 	const handleSelectChannel = (0, import_react.useCallback)((channel) => {
+		if (activeChannelFilter?.channelId === channel.channelId) {
+			if (activeVideo && !playerMinimized) setPlayerMinimized(true);
+			window.scrollTo({
+				top: 0,
+				behavior: "smooth"
+			});
+			return;
+		}
+		channelReturnStackRef.current.push({
+			activeTab,
+			wasFullWatchOpen: Boolean(activeVideo && !playerMinimized),
+			previousChannel: activeChannelFilter
+		});
 		if (activeVideo) setPlayerMinimized(true);
-		setActiveTab("home");
-		setSearchInput("");
-		setCommittedQuery("");
-		setCategory("all");
+		setChannelRefreshTick(0);
 		setActiveChannelFilter(channel);
 		window.scrollTo({
 			top: 0,
 			behavior: "smooth"
 		});
+	}, [
+		activeChannelFilter,
+		activeTab,
+		activeVideo,
+		playerMinimized
+	]);
+	const handleBackFromChannel = (0, import_react.useCallback)(() => {
+		const prev = channelReturnStackRef.current.pop();
+		if (prev?.previousChannel) {
+			setActiveChannelFilter(prev.previousChannel);
+			window.scrollTo({
+				top: 0,
+				behavior: "smooth"
+			});
+			return;
+		}
+		setActiveChannelFilter(null);
+		if (prev?.wasFullWatchOpen && activeVideo) {
+			setPlayerMinimized(false);
+			window.scrollTo({
+				top: 0,
+				behavior: "smooth"
+			});
+			return;
+		}
+		if (prev?.activeTab) setActiveTab(prev.activeTab);
+		window.scrollTo({
+			top: 0,
+			behavior: "smooth"
+		});
 	}, [activeVideo]);
+	const handleToggleChannelNotifications = (0, import_react.useCallback)(async (channel) => {
+		const nextEnabled = !Boolean(channelNotifications[channel.channelId]);
+		setChannelNotifications((prev) => {
+			const updated = {
+				...prev,
+				[channel.channelId]: nextEnabled
+			};
+			try {
+				window.localStorage.setItem(CHANNEL_NOTIFY_STORAGE_KEY, JSON.stringify(updated));
+			} catch {}
+			return updated;
+		});
+		const alreadySub = subscriptions.some((s) => s.channelId === channel.channelId);
+		if (nextEnabled && !alreadySub) try {
+			recordSubscribeInterest(channel.channelTitle);
+			const [, saved] = await Promise.all([proxySubscribeChannel(channel.channelId), saveLocalSubscription(clientUserKey, {
+				channelId: channel.channelId,
+				channelTitle: channel.channelTitle,
+				channelAvatarUrl: channel.channelAvatarUrl || "",
+				subscriberCount: channel.subscriberCount || "",
+				uploadsPlaylistId: channel.uploadsPlaylistId || (channel.channelId.startsWith("UC") ? `UU${channel.channelId.slice(2)}` : channel.channelId)
+			})]);
+			setSubscriptions((prev) => [saved, ...prev.filter((s) => s.channelId !== channel.channelId)]);
+		} catch {}
+		notify(nextEnabled ? copy.channelNotifyOn : copy.channelNotifyOff, "success");
+	}, [
+		channelNotifications,
+		clientUserKey,
+		copy.channelNotifyOff,
+		copy.channelNotifyOn,
+		subscriptions
+	]);
 	const handleOpenShort = (shortId, shortObj) => {
 		if (activeVideo) setPlayerMinimized(true);
 		if (shortObj) setShorts((prev) => prev.some((s) => s.id === shortObj.id) ? prev : [{
 			...shortObj,
 			isShort: true
 		}, ...prev]);
+		setActiveChannelFilter(null);
 		setInitialShortId(shortId);
 		setActiveTab("shorts");
 	};
@@ -56564,6 +58630,7 @@ function App() {
 		const trimmed = rawQuery.normalize("NFC").trim();
 		setSearchInput(trimmed);
 		if (activeVideo) setPlayerMinimized(true);
+		channelReturnStackRef.current = [];
 		setActiveChannelFilter(null);
 		setActiveTab("home");
 		setCommittedQuery(trimmed);
@@ -56743,6 +58810,8 @@ function App() {
 		}
 	];
 	const handleNavSelect = (tab) => {
+		channelReturnStackRef.current = [];
+		setActiveChannelFilter(null);
 		setActiveTab(tab);
 		if (activeVideo) setPlayerMinimized(true);
 		if (tab !== "shorts") setInitialShortId(null);
@@ -56787,6 +58856,8 @@ function App() {
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
 								onClick: () => {
+									channelReturnStackRef.current = [];
+									setActiveChannelFilter(null);
 									setActiveTab("home");
 									if (activeVideo) setPlayerMinimized(true);
 									handleRefreshHomeFeed();
@@ -56808,60 +58879,59 @@ function App() {
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
 									onSubmit: handleSearchSubmit,
 									className: "flex items-center",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "relative flex-1",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-											type: "text",
-											inputMode: "text",
-											enterKeyHint: "search",
-											autoComplete: "off",
-											autoCorrect: "off",
-											autoCapitalize: "off",
-											spellCheck: false,
-											lang,
-											role: "combobox",
-											"aria-expanded": searchDropdownOpen && (activeSearchOptions.length > 0 || instantVideos.length > 0),
-											"aria-autocomplete": "list",
-											"aria-controls": "desktop-recent-searches",
-											value: searchInput,
-											onFocus: () => setSearchDropdownOpen(true),
-											onCompositionStart: () => {
-												isComposingRef.current = true;
-											},
-											onCompositionEnd: () => {
-												isComposingRef.current = false;
-											},
-											onChange: (e) => {
-												const val = e.target.value;
-												setSearchInput(val);
-												setSearchDropdownOpen(true);
-												setHighlightedSearchIdx(-1);
-												if (!val.trim() && committedQuery) {
-													setCommittedQuery("");
-													setSearchShorts([]);
-												}
-											},
-											onKeyDown: (e) => {
-												if (e.nativeEvent.isComposing || isComposingRef.current) return;
-												if (e.key === "Escape") {
-													setSearchDropdownOpen(false);
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "relative flex-1",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "text",
+												inputMode: "text",
+												enterKeyHint: "search",
+												autoComplete: "off",
+												autoCorrect: "off",
+												autoCapitalize: "off",
+												spellCheck: false,
+												lang,
+												role: "combobox",
+												"aria-expanded": searchDropdownOpen && (activeSearchOptions.length > 0 || instantVideos.length > 0),
+												"aria-autocomplete": "list",
+												"aria-controls": "desktop-recent-searches",
+												value: searchInput,
+												onFocus: () => setSearchDropdownOpen(true),
+												onCompositionStart: () => {
+													isComposingRef.current = true;
+												},
+												onCompositionEnd: () => {
+													isComposingRef.current = false;
+												},
+												onChange: (e) => {
+													const val = e.target.value;
+													setSearchInput(val);
+													setSearchDropdownOpen(true);
 													setHighlightedSearchIdx(-1);
-													return;
-												}
-												if (!searchDropdownOpen || activeSearchOptions.length === 0) return;
-												if (e.key === "ArrowDown") {
-													e.preventDefault();
-													setHighlightedSearchIdx((prev) => prev < activeSearchOptions.length - 1 ? prev + 1 : 0);
-												} else if (e.key === "ArrowUp") {
-													e.preventDefault();
-													setHighlightedSearchIdx((prev) => prev > 0 ? prev - 1 : activeSearchOptions.length - 1);
-												}
-											},
-											placeholder: voiceSearch.isListening ? lang === "km" ? copy.voiceListeningKm : copy.voiceListeningEn : copy.searchPlaceholder,
-											className: "w-full h-10 pl-4 pr-18 rounded-l-full border border-[#CCCCCC] dark:border-[#303030] bg-white dark:bg-[#121212] text-sm text-[#0F0F0F] dark:text-[#F1F1F1] placeholder:text-[#606060] dark:placeholder:text-[#888888] focus:outline-none focus:border-[#717171] dark:focus:border-[#606060]"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5",
-											children: [searchInput && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+													if (!val.trim() && committedQuery) {
+														setCommittedQuery("");
+														setSearchShorts([]);
+													}
+												},
+												onKeyDown: (e) => {
+													if (e.nativeEvent.isComposing || isComposingRef.current) return;
+													if (e.key === "Escape") {
+														setSearchDropdownOpen(false);
+														setHighlightedSearchIdx(-1);
+														return;
+													}
+													if (!searchDropdownOpen || activeSearchOptions.length === 0) return;
+													if (e.key === "ArrowDown") {
+														e.preventDefault();
+														setHighlightedSearchIdx((prev) => prev < activeSearchOptions.length - 1 ? prev + 1 : 0);
+													} else if (e.key === "ArrowUp") {
+														e.preventDefault();
+														setHighlightedSearchIdx((prev) => prev > 0 ? prev - 1 : activeSearchOptions.length - 1);
+													}
+												},
+												placeholder: voiceSearch.isListening ? lang === "km" ? copy.voiceListeningKm : copy.voiceListeningEn : copy.searchPlaceholder,
+												className: "w-full h-10 pl-4 pr-10 rounded-l-full border border-[#CCCCCC] dark:border-[#303030] bg-white dark:bg-[#121212] text-sm text-[#0F0F0F] dark:text-[#F1F1F1] placeholder:text-[#606060] dark:placeholder:text-[#888888] focus:outline-none focus:border-[#717171] dark:focus:border-[#606060]"
+											}), searchInput && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 												type: "button",
 												onClick: () => {
 													setSearchInput("");
@@ -56872,23 +58942,32 @@ function App() {
 													setHighlightedSearchIdx(-1);
 												},
 												"aria-label": "Clear search",
-												className: "w-7 h-7 rounded-full flex items-center justify-center text-[#606060] dark:text-[#AAAAAA] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] cursor-pointer",
+												className: "absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[#606060] dark:text-[#AAAAAA] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] cursor-pointer",
 												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-4 h-4" })
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												onClick: voiceSearch.toggleListening,
-												"aria-label": voiceSearch.isListening ? copy.voiceSearchStop : copy.voiceSearch,
-												title: voiceSearch.isListening ? copy.voiceSearchStop : copy.voiceSearch,
-												className: `relative w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${voiceSearch.isListening ? "bg-[#FF0000] text-white" : "text-[#606060] dark:text-[#AAAAAA] hover:bg-[#F2F2F2] dark:hover:bg-[#272727]"}`,
-												children: [voiceSearch.isListening && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute inset-0 rounded-full bg-[#FF0000]/45 animate-ping" }), voiceSearch.isListening ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: "w-3.5 h-3.5 relative z-10" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-4 h-4 relative z-10" })]
 											})]
-										})]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										type: "submit",
-										"aria-label": copy.searchBtn,
-										className: "h-10 px-5 rounded-r-full border border-l-0 border-[#CCCCCC] dark:border-[#303030] bg-[#F8F8F8] dark:bg-[#222222] hover:bg-[#F0F0F0] dark:hover:bg-[#303030] text-[#0F0F0F] dark:text-[#F1F1F1] flex items-center justify-center transition-colors cursor-pointer shrink-0",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "w-4 h-4" })
-									})]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "submit",
+											"aria-label": copy.searchBtn,
+											className: "h-10 px-5 rounded-r-full border border-l-0 border-[#CCCCCC] dark:border-[#303030] bg-[#F8F8F8] dark:bg-[#222222] hover:bg-[#F0F0F0] dark:hover:bg-[#303030] text-[#0F0F0F] dark:text-[#F1F1F1] flex items-center justify-center transition-colors cursor-pointer shrink-0",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "w-4 h-4" })
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											onClick: () => {
+												if (!voiceSearch.isListening) {
+													setSearchDropdownOpen(false);
+													setHighlightedSearchIdx(-1);
+												}
+												voiceSearch.toggleListening();
+											},
+											"aria-label": voiceSearch.isListening ? copy.voiceSearchStop : copy.voiceSearch,
+											"aria-pressed": voiceSearch.isListening,
+											title: voiceSearch.isListening ? copy.voiceSearchStop : copy.voiceSearch,
+											className: `relative ml-2 w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${voiceSearch.isListening ? "bg-[#FF0000] text-white shadow-sm" : "bg-[#F2F2F2] dark:bg-[#272727] text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F]"}`,
+											children: [voiceSearch.isListening && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute inset-0 rounded-full bg-[#FF0000]/45 animate-ping" }), voiceSearch.isListening ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: "w-4 h-4 relative z-10" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-4 h-4 relative z-10" })]
+										})
+									]
 								}),
 								voiceSearch.isListening && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									role: "status",
@@ -57009,38 +59088,43 @@ function App() {
 							]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center gap-1 sm:gap-1.5 shrink-0",
+							className: "flex items-center gap-1 sm:gap-2 shrink-0",
 							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: () => {
-										setMobileSearchOpen(true);
-										voiceSearch.startListening();
-									},
-									"aria-label": copy.voiceSearch,
-									className: `md:hidden relative w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${voiceSearch.isListening ? "bg-[#FF0000] text-white" : "text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#272727]"}`,
-									children: [voiceSearch.isListening && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute inset-0 rounded-full bg-[#FF0000]/40 animate-ping" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-5 h-5 relative z-10" })]
-								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 									type: "button",
 									onClick: () => setMobileSearchOpen(true),
 									"aria-label": copy.searchBtn,
-									className: "md:hidden w-10 h-10 rounded-full flex items-center justify-center text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] transition-colors cursor-pointer",
+									className: "md:hidden w-9 h-9 rounded-full flex items-center justify-center text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] transition-colors cursor-pointer",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "w-5 h-5" })
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
-									onClick: handleToggleLanguage,
-									"aria-label": copy.switchLanguage,
-									title: lang === "km" ? "ភាសាខ្មែរ → English" : "English → ភាសាខ្មែរ",
-									className: "w-10 h-10 rounded-full flex items-center justify-center text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] transition-colors cursor-pointer",
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Globe, { className: "w-5 h-5" })
+									onClick: () => {
+										if (voiceSearch.isListening) voiceSearch.stopListening();
+										else {
+											setMobileSearchOpen(true);
+											voiceSearch.startListening();
+										}
+									},
+									"aria-label": voiceSearch.isListening ? copy.voiceSearchStop : copy.voiceSearch,
+									"aria-pressed": voiceSearch.isListening,
+									title: voiceSearch.isListening ? copy.voiceSearchStop : copy.voiceSearch,
+									className: `relative md:hidden w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${voiceSearch.isListening ? "bg-[#FF0000] text-white shadow-sm" : "text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#272727]"}`,
+									children: [voiceSearch.isListening && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute inset-0 rounded-full bg-[#FF0000]/45 animate-ping" }), voiceSearch.isListening ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: "w-4 h-4 relative z-10" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-4 h-4 relative z-10" })]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "hidden sm:flex items-center",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PWAInstallButton, { lang })
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LanguageFlagSwitch, {
+									lang,
+									onSelect: setLang
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 									type: "button",
 									onClick: () => setDarkMode((d) => !d),
 									"aria-label": copy.darkModeLabel,
-									className: "w-10 h-10 rounded-full flex items-center justify-center text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] transition-colors cursor-pointer",
+									className: "w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] transition-colors cursor-pointer",
 									children: darkMode ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sun, { className: "w-5 h-5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Moon, { className: "w-5 h-5" })
 								})
 							]
@@ -57117,6 +59201,7 @@ function App() {
 										type: "button",
 										onClick: voiceSearch.toggleListening,
 										"aria-label": voiceSearch.isListening ? copy.voiceSearchStop : copy.voiceSearch,
+										"aria-pressed": voiceSearch.isListening,
 										className: `relative w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${voiceSearch.isListening ? "bg-[#FF0000] text-white" : "bg-[#F2F2F2] dark:bg-[#272727] text-[#0F0F0F] dark:text-[#F1F1F1]"}`,
 										children: [voiceSearch.isListening && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute inset-0 rounded-full bg-[#FF0000]/45 animate-ping" }), voiceSearch.isListening ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: "w-4 h-4 relative z-10" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-4 h-4 relative z-10" })]
 									}),
@@ -57131,24 +59216,22 @@ function App() {
 						})
 					}),
 					voiceSearch.isListening && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "mx-3 mt-3 rounded-2xl border border-[#FF0000]/30 bg-[#FF0000]/5 dark:bg-[#FF0000]/10 px-4 py-4 flex flex-col items-center text-center gap-2.5",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: voiceSearch.stopListening,
-								"aria-label": copy.voiceSearchStop,
-								className: "relative w-14 h-14 rounded-full bg-[#FF0000] text-white flex items-center justify-center shadow-lg cursor-pointer",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute inset-0 rounded-full bg-[#FF0000]/45 animate-ping" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-6 h-6 relative z-10" })]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "text-xs font-semibold text-[#FF0000]",
-								children: lang === "km" ? copy.voiceListeningKm : copy.voiceListeningEn
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1] min-h-[1.25rem]",
+						className: "mx-3 mt-3 rounded-2xl border border-[#FF0000]/30 bg-[#FF0000]/5 dark:bg-[#FF0000]/10 px-4 py-3 flex items-center justify-between gap-3",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2.5 min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "relative flex h-3 w-3 shrink-0",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FF0000] opacity-75" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "relative inline-flex rounded-full h-3 w-3 bg-[#FF0000]" })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1] truncate",
 								children: voiceSearch.interimTranscript || copy.voiceSpeakNow
-							})
-						]
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: voiceSearch.stopListening,
+							className: "px-3 py-1 rounded-full bg-[#F2F2F2] dark:bg-[#333333] text-xs font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] shrink-0 cursor-pointer",
+							children: copy.cancel
+						})]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex-1 overflow-y-auto px-3 py-3 space-y-4",
@@ -57317,7 +59400,39 @@ function App() {
 						onToggleSubscribe: handleToggleSubscribe,
 						onToggleWatchLater: (v) => void handleToggleWatchLater(v),
 						onOpenPlaylistModal: (v) => setPlaylistModalVideo(v)
-					}), !isFullWatchOpen && (activeTab === "home" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					}), !isFullWatchOpen && (activeChannelFilter ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChannelPageView, {
+						lang,
+						channelTarget: activeChannelFilter,
+						channelMeta,
+						videos: channelVideos,
+						playlists: channelPlaylists,
+						loading: loadingChannel,
+						loadingMore: loadingMoreChannel,
+						hasMore: channelHasMore,
+						isSubscribed: isChannelSubscribed,
+						notificationsEnabled: Boolean(channelNotifications[activeChannelFilter.channelId]),
+						watchLater,
+						onBack: handleBackFromChannel,
+						onRefresh: () => setChannelRefreshTick((n) => n + 1),
+						onLoadMore: () => void handleLoadMoreChannelVideos(),
+						onToggleSubscribe: () => void handleToggleSubscribeChannel({
+							...activeChannelFilter,
+							channelTitle: channelMeta?.channelTitle || activeChannelFilter.channelTitle,
+							channelAvatarUrl: channelMeta?.avatarUrl || activeChannelFilter.channelAvatarUrl,
+							subscriberCount: channelMeta?.subscriberCount || activeChannelFilter.subscriberCount
+						}),
+						onToggleNotifications: () => void handleToggleChannelNotifications({
+							...activeChannelFilter,
+							channelTitle: channelMeta?.channelTitle || activeChannelFilter.channelTitle,
+							channelAvatarUrl: channelMeta?.avatarUrl || activeChannelFilter.channelAvatarUrl,
+							subscriberCount: channelMeta?.subscriberCount || activeChannelFilter.subscriberCount
+						}),
+						onWatchVideo: handleWatchVideo,
+						onOpenShort: handleOpenShort,
+						onToggleWatchLater: (v) => void handleToggleWatchLater(v),
+						onOpenPlaylistModal: (v) => setPlaylistModalVideo(v),
+						onShare: handleShareVideo
+					}) : activeTab === "home" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						onTouchStart: handleHomeTouchStart,
 						onTouchMove: handleHomeTouchMove,
 						onTouchEnd: handleHomeTouchEnd,
@@ -57330,10 +59445,14 @@ function App() {
 										return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 											type: "button",
 											onClick: () => {
+												if (category !== cat || activeChannelFilter !== null || committedQuery !== "") setVideos([]);
 												setActiveChannelFilter(null);
+												setSearchInput("");
+												setCommittedQuery("");
+												setSearchShorts([]);
 												setCategory(cat);
 											},
-											className: `min-h-[34px] px-3.5 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${!activeChannelFilter && category === cat ? "bg-[#0F0F0F] dark:bg-[#F1F1F1] text-white dark:text-[#0F0F0F]" : "bg-[#F2F2F2] dark:bg-[#272727] text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F]"}`,
+											className: `min-h-[34px] px-3.5 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${!activeChannelFilter && !committedQuery && category === cat ? "bg-[#0F0F0F] dark:bg-[#F1F1F1] text-white dark:text-[#0F0F0F]" : "bg-[#F2F2F2] dark:bg-[#272727] text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F]"}`,
 											children: CATEGORY_LABELS[cat][lang]
 										}, cat);
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -57351,57 +59470,6 @@ function App() {
 								style: { height: refreshingFeed ? 48 : Math.max(32, Math.round(pullDistance * .72)) },
 								className: "flex items-center justify-center gap-2 text-xs font-medium text-[#606060] dark:text-[#AAAAAA] transition-[height] duration-150 overflow-hidden",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: `w-4 h-4 text-[#FF0000] transition-transform ${refreshingFeed ? "animate-spin" : pullDistance >= PULL_THRESHOLD ? "rotate-180" : ""}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: refreshingFeed ? copy.refreshingFeed : pullDistance >= PULL_THRESHOLD ? copy.releaseToRefresh : copy.pullToRefresh })]
-							}),
-							activeChannelFilter && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "px-3.5 sm:px-6 pt-4",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center gap-3.5 min-w-0",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: "w-12 h-12 rounded-full overflow-hidden bg-[#272727] text-white font-bold flex items-center justify-center shrink-0",
-											children: activeChannelFilter.channelAvatarUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-												src: activeChannelFilter.channelAvatarUrl,
-												alt: activeChannelFilter.channelTitle,
-												referrerPolicy: "no-referrer",
-												className: "w-full h-full object-cover"
-											}) : activeChannelFilter.channelTitle.slice(0, 1).toUpperCase()
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "min-w-0",
-											children: [
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-													className: "text-[11px] font-semibold uppercase tracking-wide text-[#FF0000]",
-													children: copy.channelVideosTitle
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
-													className: "text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1] truncate",
-													children: activeChannelFilter.channelTitle
-												}),
-												activeChannelFilter.subscriberCount && activeChannelFilter.subscriberCount.toLowerCase() !== "youtube" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-													className: "text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums",
-													children: [
-														activeChannelFilter.subscriberCount,
-														" ",
-														copy.subscribersSuffix
-													]
-												})
-											]
-										})]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center gap-2 shrink-0",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-											type: "button",
-											onClick: () => void handleToggleSubscribeChannel(activeChannelFilter),
-											className: `inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-full text-xs font-semibold transition-colors cursor-pointer ${isChannelSubscribed ? "bg-white dark:bg-[#272727] text-[#0F0F0F] dark:text-[#F1F1F1]" : "bg-[#FF0000] text-white hover:bg-[#CC0000]"}`,
-											children: [isChannelSubscribed && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isChannelSubscribed ? copy.subscribed : copy.subscribe })]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-											type: "button",
-											onClick: () => setActiveChannelFilter(null),
-											className: "inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-full bg-white dark:bg-[#272727] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F] text-xs font-medium text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: copy.backToHomeFeed })]
-										})]
-									})]
-								})
 							}),
 							isSearchMode && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "px-3.5 sm:px-6 pt-4",
@@ -57829,4 +59897,10 @@ var ErrorBoundary = class extends import_react.Component {
 	}
 };
 // src/main.tsx
+if (typeof window !== "undefined" && "serviceWorker" in navigator) registerSW({
+	immediate: true,
+	onRegisterError(error) {
+		console.warn("[CamTube PWA] Service Worker registration skipped:", error);
+	}
+});
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.StrictMode, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ErrorBoundary, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}) }) }));

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'លេខ Version (ឧទាហរណ៍: 1.0.1 ឬទុកទំនេរដើម្បីប្រើលេខ Auto)'
+        description: 'លេខ Version (ឧទាហរណ៍: 1.0.2 ឬទុកទំនេរដើម្បីប្រើលេខពី package.json)'
         required: false
         default: ''
 
@@ -28,6 +28,9 @@ jobs:
     outputs:
       ver: ${{ steps.version.outputs.ver }}
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Resolve unified release version
         id: version
         run: |
@@ -35,7 +38,8 @@ jobs:
           if [ -n "$INPUT_VER" ]; then
             echo "ver=${INPUT_VER#v}" >> "$GITHUB_OUTPUT"
           else
-            echo "ver=1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+            PKG_VER="$(node -p "require('./package.json').version")"
+            echo "ver=${PKG_VER:-1.0.2}" >> "$GITHUB_OUTPUT"
           fi
 
   build-android:

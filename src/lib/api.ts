@@ -10,8 +10,6 @@ import type {
   VideoCategory,
   VideoCommentRecord,
   VideoInteractionRecord,
-  VoiceAssistantApiResponse,
-  VoiceAssistantAppContext,
   WatchHistoryRecord,
   WatchLaterRecord,
   YouTubeVideo,
@@ -1826,61 +1824,4 @@ export async function removeLocalPlaylistItem(
   );
   if (remote) return remote;
   return offlineStore.removePlaylistItem(userKey, playlistId, itemId);
-}
-
-export async function sendKhmerVoiceAssistantPrompt(params: {
-  transcript: string;
-  lang: 'km' | 'en';
-  history?: Array<{ role: 'user' | 'assistant'; text: string }>;
-  appContext?: VoiceAssistantAppContext;
-  signal?: AbortSignal;
-}): Promise<VoiceAssistantApiResponse> {
-  const res = await fetch(resolveApiUrl('/api/ai/voice-assistant'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      transcript: params.transcript,
-      lang: params.lang,
-      history: params.history ?? [],
-      appContext: params.appContext,
-    }),
-    signal: params.signal,
-  });
-
-  const payload = (await res.json().catch(() => null)) as
-    | (VoiceAssistantApiResponse & { error?: string; errorKm?: string })
-    | { ok?: false; error?: string; errorKm?: string }
-    | null;
-
-  if (!res.ok || !payload || !payload.ok) {
-    const errMsg =
-      params.lang === 'km'
-        ? payload?.errorKm || payload?.error || 'មិនអាចទាក់ទងទៅជំនួយការសំឡេង AI បានទេ។'
-        : payload?.error || payload?.errorKm || 'Unable to reach AI Voice Assistant.';
-    throw new Error(errMsg);
-  }
-
-  return {
-    ...payload,
-    actions: Array.isArray(payload.actions) ? payload.actions : [],
-  };
-}
-
-export async function fetchKhmerTtsAudioBlob(
-  text: string,
-  signal?: AbortSignal
-): Promise<Blob | null> {
-  try {
-    const res = await fetch(resolveApiUrl('/api/ai/tts'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
-      signal,
-    });
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    return blob.size > 44 ? blob : null;
-  } catch {
-    return null;
-  }
 }

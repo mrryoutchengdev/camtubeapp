@@ -4,18 +4,13 @@ import {
   Globe,
   Headphones,
   History,
-  Mic,
-  MicOff,
   Moon,
   PlayCircle,
   Settings,
   Smartphone,
-  Sparkles,
   Sun,
   ThumbsUp,
   Trash2,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import { t } from '../lib/i18n.ts';
@@ -35,10 +30,6 @@ interface LibraryViewProps {
   darkMode: boolean;
   autoPlay: boolean;
   backgroundPlay: boolean;
-  aiAssistantEnabled: boolean;
-  voiceInterimTranscript: string;
-  voiceResponseEnabled: boolean;
-  voiceSpeaking: boolean;
   watchHistory: WatchHistoryRecord[];
   watchLater: WatchLaterRecord[];
   interactions: Record<string, VideoInteractionRecord>;
@@ -49,9 +40,6 @@ interface LibraryViewProps {
   onRemoveWatchLater: (videoId: string) => void;
   onToggleAutoPlay: () => void;
   onToggleBackgroundPlay: () => void;
-  onToggleAiAssistant: () => void;
-  onToggleVoiceResponse: () => void;
-  onOpenVoiceAssistantModal: () => void;
   onToggleDarkMode: () => void;
   onToggleLanguage: () => void;
 }
@@ -61,10 +49,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   darkMode,
   autoPlay,
   backgroundPlay,
-  aiAssistantEnabled,
-  voiceInterimTranscript,
-  voiceResponseEnabled,
-  voiceSpeaking,
   watchHistory,
   watchLater,
   interactions,
@@ -75,9 +59,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onRemoveWatchLater,
   onToggleAutoPlay,
   onToggleBackgroundPlay,
-  onToggleAiAssistant,
-  onToggleVoiceResponse,
-  onOpenVoiceAssistantModal,
   onToggleDarkMode,
   onToggleLanguage,
 }) => {
@@ -440,129 +421,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 />
               </span>
             </button>
-
-            {/* AI Voice Assistant (Continuous Listening & Search) + AI Voice Response (Speaker) — both default OFF */}
-            <div className="w-full py-2.5 space-y-2">
-              <div className="min-h-[40px] flex flex-wrap items-center justify-between gap-2.5">
-                <span className="inline-flex items-center gap-3 text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1]">
-                  <Mic className="w-4 h-4 text-[#606060] dark:text-[#AAAAAA]" />
-                  <span>{lang === 'km' ? 'ជំនួយការសំឡេង AI' : 'AI Voice Assistant'}</span>
-                </span>
-
-                <div className="inline-flex items-center gap-2 shrink-0">
-                  {/* Main toggle: AI Voice Assistant (Continuous listening & search) */}
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={aiAssistantEnabled}
-                    aria-label={
-                      aiAssistantEnabled
-                        ? lang === 'km'
-                          ? 'បិទជំនួយការសំឡេង AI'
-                          : 'Disable AI Voice Assistant'
-                        : lang === 'km'
-                          ? 'បើកជំនួយការសំឡេង AI'
-                          : 'Enable AI Voice Assistant'
-                    }
-                    title={
-                      lang === 'km'
-                        ? 'ស្តាប់ និងស្វែងរកដោយស្វ័យប្រវត្តិ (ខ្មែរ/អង់គ្លេស)'
-                        : 'Continuous AI listening & search (Khmer/English)'
-                    }
-                    onClick={onToggleAiAssistant}
-                    className={`relative inline-flex items-center gap-2 h-8 pl-2.5 pr-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                      aiAssistantEnabled
-                        ? 'bg-[#FF0000]/12 text-[#FF0000] border border-[#FF0000]/30'
-                        : 'bg-white dark:bg-[#272727] text-[#0F0F0F] dark:text-[#F1F1F1] border border-[#E5E5E5] dark:border-[#3A3A3A]'
-                    }`}
-                  >
-                    {aiAssistantEnabled ? (
-                      <Mic className="w-3.5 h-3.5 shrink-0" />
-                    ) : (
-                      <MicOff className="w-3.5 h-3.5 shrink-0 text-[#606060] dark:text-[#AAAAAA]" />
-                    )}
-                    <span
-                      aria-hidden="true"
-                      className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                        aiAssistantEnabled ? 'bg-[#FF0000]' : 'bg-[#CCCCCC] dark:bg-[#3F3F3F]'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                          aiAssistantEnabled ? 'translate-x-4.5' : 'translate-x-1'
-                        }`}
-                      />
-                    </span>
-                  </button>
-
-                  {/* Companion toggle: AI Voice Response (Speaker icon for spoken replies) */}
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={voiceResponseEnabled}
-                    aria-label={
-                      voiceResponseEnabled
-                        ? lang === 'km'
-                          ? 'បិទសំឡេងឆ្លើយតប AI'
-                          : 'Disable AI Voice Response'
-                        : lang === 'km'
-                          ? 'បើកសំឡេងឆ្លើយតប AI'
-                          : 'Enable AI Voice Response'
-                    }
-                    title={
-                      lang === 'km'
-                        ? 'សំឡេងឆ្លើយតប AI (ខ្មែរ/អង់គ្លេស)'
-                        : 'AI Voice Response (Spoken replies)'
-                    }
-                    onClick={onToggleVoiceResponse}
-                    className={`relative inline-flex items-center justify-center w-9 h-8 rounded-full transition-colors cursor-pointer ${
-                      voiceResponseEnabled
-                        ? 'bg-[#FF0000] text-white shadow-xs'
-                        : 'bg-white dark:bg-[#272727] text-[#606060] dark:text-[#AAAAAA] border border-[#E5E5E5] dark:border-[#3A3A3A] hover:bg-[#EAEAEA] dark:hover:bg-[#333333]'
-                    }`}
-                  >
-                    {voiceSpeaking && (
-                      <span className="absolute inset-0 rounded-full bg-[#FF0000]/40 animate-ping" />
-                    )}
-                    {voiceResponseEnabled ? (
-                      <Volume2 className="w-4 h-4 relative z-10" />
-                    ) : (
-                      <VolumeX className="w-4 h-4 relative z-10" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {aiAssistantEnabled && (
-                <div
-                  role="status"
-                  className="rounded-xl bg-white dark:bg-[#242424] border border-[#FF0000]/30 px-3 py-2 flex items-center gap-2.5 text-xs"
-                >
-                  <span className="relative flex h-2.5 w-2.5 shrink-0">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FF0000] opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#FF0000]" />
-                  </span>
-                  <span className="text-[#0F0F0F] dark:text-[#F1F1F1] truncate">
-                    {voiceInterimTranscript ||
-                      (lang === 'km'
-                        ? 'AI កំពុងស្តាប់ជាបន្តបន្ទាប់... សូមនិយាយឈ្មោះវីដេអូ'
-                        : 'AI listening continuously... speak any video title')}
-                  </span>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={onOpenVoiceAssistantModal}
-                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#242424] hover:bg-[#EAEAEA] dark:hover:bg-[#303030] border border-[#E5E5E5] dark:border-[#343434] flex items-center justify-between gap-2 text-xs font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-2 min-w-0">
-                  <Sparkles className="w-4 h-4 text-[#FF0000] shrink-0" />
-                  <span className="truncate">{copy.aiVoiceTitle}</span>
-                </span>
-                <span className="text-[#FF0000] shrink-0">{copy.aiVoiceOpenBtn}</span>
-              </button>
-            </div>
 
             {/* Language Toggle (Single Full-Size National Flag Badge) */}
             <div className="w-full min-h-[48px] py-2.5 flex items-center justify-between gap-3">
