@@ -1,10 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Compass,
   Loader2,
+  MessageSquare,
   Mic,
+  MicOff,
+  Pause,
+  Play,
+  Radio,
   Search,
   Send,
+  SkipBack,
+  SkipForward,
   Sparkles,
   Square,
   Trash2,
@@ -14,7 +22,13 @@ import {
 } from 'lucide-react';
 import { fetchKhmerTtsAudioBlob, sendKhmerVoiceAssistantPrompt } from '../lib/api.ts';
 import { t } from '../lib/i18n.ts';
-import type { Language, VoiceAssistantPhase, VoiceAssistantTurn } from '../types.ts';
+import type {
+  Language,
+  VoiceAssistantAction,
+  VoiceAssistantAppContext,
+  VoiceAssistantPhase,
+  VoiceAssistantTurn,
+} from '../types.ts';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -56,6 +70,8 @@ interface SpeechRecognitionInstanceLike extends EventTarget {
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
 
+const SESSION_TURNS_KEY = 'camtube_khmer_ai_turns_v1';
+
 function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   if (typeof window === 'undefined') return null;
   const w = window as unknown as {
@@ -76,65 +92,184 @@ function findNativeKhmerVoice(): SpeechSynthesisVoice | null {
   );
 }
 
+function loadPersistedTurns(): VoiceAssistantTurn[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_TURNS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is VoiceAssistantTurn =>
+          Boolean(item && typeof item === 'object' && typeof item.text === 'string')
+      )
+      .slice(-20);
+  } catch {
+    return [];
+  }
+}
+
+function formatActionLabel(action: VoiceAssistantAction, lang: Language): {
+  icon: React.ReactNode;
+  label: string;
+} {
+  if (action.type === 'search_content') {
+    return {
+      icon: <Search className="w-3 h-3 text-[#FF0000] shrink-0" />,
+      label: action.autoPlayTopResult
+        ? lang === 'km'
+          ? `ចាក់: ${action.query}`
+          : `Play: ${action.query}`
+        : lang === 'km'
+          ? `ស្វែងរក: ${action.query}`
+          : `Search: ${action.query}`,
+    };
+  }
+  if (action.type === 'control_media_playback') {
+    switch (action.action) {
+      case 'pause':
+        return {
+          icon: <Pause className="w-3 h-3 text-[#FF0000] shrink-0" />,
+          label: lang === 'km' ? 'ផ្អាកវីដេអូ' : 'Paused playback',
+        };
+      case 'stop':
+        return {
+          icon: <Square className="w-3 h-3 text-[#FF0000] shrink-0" />,
+          label: lang === 'km' ? 'បញ្ឈប់វីដេអូ' : 'Stopped playback',
+        };
+      case 'next':
+        return {
+          icon: <SkipForward className="w-3 h-3 text-[#FF0000] shrink-0" />,
+          label: lang === 'km' ? 'វីដេអូបន្ទាប់' : 'Next video',
+        };
+      case 'previous':
+        return {
+          icon: <SkipBack className="w-3 h-3 text-[#FF0000] shrink-0" />,
+          label: lang === 'km' ? 'វីដេអូមុន' : 'Previous video',
+        };
+      default:
+        return {
+          icon: <Play className="w-3 h-3 text-[#FF0000] shrink-0" />,
+          label:
+            action.action === 'play_video' && action.videoIndex
+              ? lang === 'km'
+                ? `ចាក់វីដេអូទី ${action.videoIndex}`
+                : `Play video #${action.videoIndex}`
+              : lang === 'km'
+                ? 'ចាក់វីដេអូ'
+                : 'Playing media',
+        };
+    }
+  }
+  const destLabels: Record<string, { km: string; en: string }> = {
+    home: { km: 'ទំព័រដើម', en: 'Home' },
+    shorts: { km: 'វីដេអូខ្លី', en: 'Shorts' },
+    subscriptions: { km: 'ការជាវ', en: 'Subscriptions' },
+    playlists: { km: 'បញ្ជីចាក់', en: 'Playlists' },
+    settings: { km: 'ការកំណត់', en: 'Settings' },
+    library: { km: 'បណ្ណាល័យ', en: 'Library' },
+    back: { km: 'ត្រឡប់ក្រោយ', en: 'Back' },
+  };
+  const target = destLabels[action.destination] ?? { km: action.destination, en: action.destination };
+  return {
+    icon: <Compass className="w-3 h-3 text-[#FF0000] shrink-0" />,
+    label: lang === 'km' ? `ទៅកាន់ ${target.km}` : `Go to ${target.en}`,
+  };
+}
+
 interface KhmerVoiceAssistantModalProps {
   lang: Language;
   isOpen: boolean;
-  showLauncher: boolean;
+  isFullWatchOpen: boolean;
   hasActiveMiniPlayer: boolean;
+  appContext: VoiceAssistantAppContext;
   onOpen: () => void;
   onClose: () => void;
-  onSearchVideos: (query: string) => void;
+  onExecuteAction: (action: VoiceAssistantAction) => void;
+  onBeforeStartListening?: () => void;
 }
 
 const SAMPLE_PROMPTS_KM = [
-  'ស្វែងរកចម្រៀងវណ្ណដាថ្មីៗ',
-  'រករឿងកំប្លែងខ្មែរសើចសប្បាយ',
-  'សួស្តី តើអ្នកអាចជួយអ្វីបានខ្លះ?',
+  'ស្វែងរក និងចាក់ចម្រៀងវណ្ណដា',
+  'ផ្អាកវីដេអូ ឬប្តូរទៅវីដេអូបន្ទាប់',
+  'បើកទំព័រការជាវ ឬការកំណត់',
 ];
 
 const SAMPLE_PROMPTS_EN = [
-  'Find VannDa Khmer songs',
-  'Search Khmer comedy videos',
-  'Hello! What can you help me with?',
+  'Search and play VannDa songs',
+  'Pause video or skip to next',
+  'Open Subscriptions or Settings',
 ];
 
 export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> = ({
   lang,
   isOpen,
-  showLauncher,
+  isFullWatchOpen,
   hasActiveMiniPlayer,
+  appContext,
   onOpen,
   onClose,
-  onSearchVideos,
+  onExecuteAction,
+  onBeforeStartListening,
 }) => {
   const copy = t(lang);
   const [speechLang, setSpeechLang] = useState<'km-KH' | 'en-US'>(lang === 'en' ? 'en-US' : 'km-KH');
+  const [continuousMode, setContinuousMode] = useState<boolean>(false);
   const [phase, setPhase] = useState<VoiceAssistantPhase>('idle');
   const [muted, setMuted] = useState<boolean>(false);
   const [interimTranscript, setInterimTranscript] = useState<string>('');
   const [textInput, setTextInput] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [turns, setTurns] = useState<VoiceAssistantTurn[]>([]);
+  const [turns, setTurns] = useState<VoiceAssistantTurn[]>(() => loadPersistedTurns());
 
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioObjectUrlRef = useRef<string | null>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
-  const turnsRef = useRef<VoiceAssistantTurn[]>([]);
+
+  const turnsRef = useRef<VoiceAssistantTurn[]>(turns);
   const mutedRef = useRef<boolean>(muted);
+  const continuousModeRef = useRef<boolean>(continuousMode);
+  const appContextRef = useRef<VoiceAssistantAppContext>(appContext);
+  const phaseRef = useRef<VoiceAssistantPhase>(phase);
   const finalCapturedRef = useRef<string>('');
+  const startListeningRef = useRef<() => void>(() => {});
+  const onExecuteActionRef = useRef(onExecuteAction);
 
   const speechSupported = Boolean(getSpeechRecognitionCtor());
 
   useEffect(() => {
     turnsRef.current = turns;
+    try {
+      window.sessionStorage.setItem(SESSION_TURNS_KEY, JSON.stringify(turns.slice(-20)));
+    } catch {
+      // Ignore storage quota restrictions
+    }
   }, [turns]);
 
   useEffect(() => {
     mutedRef.current = muted;
   }, [muted]);
+
+  useEffect(() => {
+    continuousModeRef.current = continuousMode;
+  }, [continuousMode]);
+
+  useEffect(() => {
+    appContextRef.current = appContext;
+  }, [appContext]);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+
+  useEffect(() => {
+    onExecuteActionRef.current = onExecuteAction;
+  }, [onExecuteAction]);
 
   useEffect(() => {
     setSpeechLang(lang === 'en' ? 'en-US' : 'km-KH');
@@ -160,35 +295,71 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
     }
   }, [turns, interimTranscript, phase, isOpen]);
 
-  const stopSpeaking = useCallback(() => {
-    if (ttsAbortRef.current) {
-      ttsAbortRef.current.abort();
-      ttsAbortRef.current = null;
+  const clearRestartTimer = useCallback(() => {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
     }
-    if (audioRef.current) {
-      try {
-        audioRef.current.pause();
-        audioRef.current.currentTime = 0;
-      } catch {
-        // Ignore audio element cleanup errors
-      }
-      audioRef.current = null;
-    }
-    if (audioObjectUrlRef.current) {
-      URL.revokeObjectURL(audioObjectUrlRef.current);
-      audioObjectUrlRef.current = null;
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // Ignore synthesis cancel errors
-      }
-    }
-    setPhase((prev) => (prev === 'speaking' ? 'idle' : prev));
   }, []);
 
+  const scheduleContinuousResume = useCallback(
+    (delayMs = 400) => {
+      clearRestartTimer();
+      if (!continuousModeRef.current) return;
+      restartTimerRef.current = window.setTimeout(() => {
+        restartTimerRef.current = null;
+        if (
+          continuousModeRef.current &&
+          phaseRef.current === 'idle' &&
+          !recognitionRef.current
+        ) {
+          startListeningRef.current();
+        }
+      }, delayMs);
+    },
+    [clearRestartTimer]
+  );
+
+  const stopSpeaking = useCallback(
+    (resumeIfContinuous = false) => {
+      if (ttsAbortRef.current) {
+        ttsAbortRef.current.abort();
+        ttsAbortRef.current = null;
+      }
+      if (audioRef.current) {
+        try {
+          audioRef.current.pause();
+          audioRef.current.currentTime = 0;
+        } catch {
+          // Ignore audio element cleanup errors
+        }
+        audioRef.current = null;
+      }
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+        audioObjectUrlRef.current = null;
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // Ignore synthesis cancel errors
+        }
+      }
+      setPhase((prev) => {
+        const next = prev === 'speaking' ? 'idle' : prev;
+        phaseRef.current = next;
+        return next;
+      });
+      if (resumeIfContinuous && continuousModeRef.current) {
+        scheduleContinuousResume(350);
+      }
+    },
+    [scheduleContinuousResume]
+  );
+
   const stopRecognition = useCallback(() => {
+    clearRestartTimer();
     if (recognitionRef.current) {
       const rec = recognitionRef.current;
       recognitionRef.current = null;
@@ -203,18 +374,38 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
       }
     }
     setInterimTranscript('');
-    setPhase((prev) => (prev === 'listening' ? 'idle' : prev));
-  }, []);
+    setPhase((prev) => {
+      const next = prev === 'listening' ? 'idle' : prev;
+      phaseRef.current = next;
+      return next;
+    });
+  }, [clearRestartTimer]);
+
+  const finishSpeakingCycle = useCallback(() => {
+    setPhase((prev) => {
+      const next = prev === 'speaking' ? 'idle' : prev;
+      phaseRef.current = next;
+      return next;
+    });
+    if (continuousModeRef.current) {
+      scheduleContinuousResume(420);
+    }
+  }, [scheduleContinuousResume]);
 
   const speakKhmerReply = useCallback(
     async (text: string) => {
       const clean = text.trim();
       if (!clean || mutedRef.current) {
+        phaseRef.current = 'idle';
         setPhase('idle');
+        if (continuousModeRef.current) {
+          scheduleContinuousResume(350);
+        }
         return;
       }
 
-      stopSpeaking();
+      stopSpeaking(false);
+      phaseRef.current = 'speaking';
       setPhase('speaking');
 
       // 1. Prefer native Khmer browser voice when installed for instant zero-latency TTS
@@ -225,8 +416,8 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
           utterance.lang = nativeKhmerVoice.lang || 'km-KH';
           utterance.voice = nativeKhmerVoice;
           utterance.rate = 0.98;
-          utterance.onend = () => setPhase((prev) => (prev === 'speaking' ? 'idle' : prev));
-          utterance.onerror = () => setPhase((prev) => (prev === 'speaking' ? 'idle' : prev));
+          utterance.onend = () => finishSpeakingCycle();
+          utterance.onerror = () => finishSpeakingCycle();
           window.speechSynthesis.speak(utterance);
           return;
         } catch {
@@ -234,12 +425,12 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
         }
       }
 
-      // 2. Audio playback handler using server-side Khmer TTS for browsers without a local km-KH voice
+      // 2. Audio playback handler using server-side Khmer TTS for browsers without local km-KH voice
       const controller = new AbortController();
       ttsAbortRef.current = controller;
       const wavBlob = await fetchKhmerTtsAudioBlob(clean, controller.signal);
       if (controller.signal.aborted || mutedRef.current) {
-        setPhase('idle');
+        finishSpeakingCycle();
         return;
       }
 
@@ -255,7 +446,7 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
               audioObjectUrlRef.current = null;
             }
             audioRef.current = null;
-            setPhase((prev) => (prev === 'speaking' ? 'idle' : prev));
+            finishSpeakingCycle();
           };
           audio.onerror = () => {
             if (audioObjectUrlRef.current === objectUrl) {
@@ -263,7 +454,7 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
               audioObjectUrlRef.current = null;
             }
             audioRef.current = null;
-            setPhase((prev) => (prev === 'speaking' ? 'idle' : prev));
+            finishSpeakingCycle();
           };
           await audio.play();
           return;
@@ -278,8 +469,8 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
           const utterance = new SpeechSynthesisUtterance(clean);
           utterance.lang = 'km-KH';
           utterance.rate = 0.98;
-          utterance.onend = () => setPhase((prev) => (prev === 'speaking' ? 'idle' : prev));
-          utterance.onerror = () => setPhase((prev) => (prev === 'speaking' ? 'idle' : prev));
+          utterance.onend = () => finishSpeakingCycle();
+          utterance.onerror = () => finishSpeakingCycle();
           window.speechSynthesis.speak(utterance);
           return;
         } catch {
@@ -287,17 +478,22 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
         }
       }
 
-      setPhase('idle');
+      finishSpeakingCycle();
     },
-    [stopSpeaking]
+    [finishSpeakingCycle, scheduleContinuousResume, stopSpeaking]
   );
 
   const processUserPrompt = useCallback(
     async (rawText: string) => {
       const cleaned = rawText.normalize('NFC').trim();
-      if (!cleaned) return;
+      if (!cleaned) {
+        if (continuousModeRef.current) {
+          scheduleContinuousResume(350);
+        }
+        return;
+      }
 
-      stopSpeaking();
+      stopSpeaking(false);
       setErrorMessage(null);
       setInterimTranscript('');
 
@@ -308,12 +504,13 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
         timestamp: new Date().toISOString(),
       };
 
-      const historySnapshot = turnsRef.current.slice(-6).map((item) => ({
+      const historySnapshot = turnsRef.current.slice(-10).map((item) => ({
         role: item.role,
         text: item.text,
       }));
 
       setTurns((prev) => [...prev, userTurn]);
+      phaseRef.current = 'thinking';
       setPhase('thinking');
 
       if (requestAbortRef.current) {
@@ -327,29 +524,38 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
           transcript: cleaned,
           lang: speechLang === 'en-US' ? 'en' : 'km',
           history: historySnapshot,
+          appContext: appContextRef.current,
           signal: controller.signal,
         });
 
         if (controller.signal.aborted) return;
+
+        const executedActions = Array.isArray(result.actions) ? result.actions : [];
 
         const assistantTurn: VoiceAssistantTurn = {
           id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           role: 'assistant',
           text: result.replyKhmer,
           searchQuery: result.searchQuery,
+          actions: executedActions.length > 0 ? executedActions : undefined,
           timestamp: new Date().toISOString(),
         };
 
         setTurns((prev) => [...prev, assistantTurn]);
 
-        if (result.searchQuery) {
-          onSearchVideos(result.searchQuery);
+        // Autonomously execute all Gemini-invoked function calls on CamTube
+        for (const action of executedActions) {
+          onExecuteActionRef.current(action);
         }
 
         if (!mutedRef.current) {
           void speakKhmerReply(result.replyKhmer);
         } else {
+          phaseRef.current = 'idle';
           setPhase('idle');
+          if (continuousModeRef.current) {
+            scheduleContinuousResume(400);
+          }
         }
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -360,24 +566,31 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
               ? 'មានបញ្ហាក្នុងការទាក់ទងទៅជំនួយការ AI។ សូមសាកល្បងម្តងទៀត។'
               : 'Could not reach AI Voice Assistant. Please try again.';
         setErrorMessage(msg);
+        phaseRef.current = 'idle';
         setPhase('idle');
+        if (continuousModeRef.current) {
+          scheduleContinuousResume(1200);
+        }
       } finally {
         if (requestAbortRef.current === controller) {
           requestAbortRef.current = null;
         }
       }
     },
-    [lang, onSearchVideos, speakKhmerReply, speechLang, stopSpeaking]
+    [lang, scheduleContinuousResume, speakKhmerReply, speechLang, stopSpeaking]
   );
 
   const startListening = useCallback(() => {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       setErrorMessage(copy.voiceSearchUnsupported);
+      setContinuousMode(false);
+      continuousModeRef.current = false;
       return;
     }
 
-    stopSpeaking();
+    onBeforeStartListening?.();
+    stopSpeaking(false);
     stopRecognition();
     setErrorMessage(null);
     finalCapturedRef.current = '';
@@ -390,6 +603,7 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
       recognition.maxAlternatives = 1;
 
       recognition.onstart = () => {
+        phaseRef.current = 'listening';
         setPhase('listening');
         setInterimTranscript('');
       };
@@ -419,11 +633,26 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
         const code = event.error;
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           setErrorMessage(copy.voiceSearchDenied);
-        } else if (code === 'no-speech') {
-          setErrorMessage(copy.voiceSearchNoSpeech);
-        } else if (code !== 'aborted') {
+          setContinuousMode(false);
+          continuousModeRef.current = false;
+          phaseRef.current = 'idle';
+          setPhase('idle');
+          setInterimTranscript('');
+          return;
+        }
+        if (code === 'no-speech') {
+          if (!continuousModeRef.current) {
+            setErrorMessage(copy.voiceSearchNoSpeech);
+          }
+          phaseRef.current = 'idle';
+          setPhase('idle');
+          setInterimTranscript('');
+          return;
+        }
+        if (code !== 'aborted') {
           setErrorMessage(copy.voiceSearchError);
         }
+        phaseRef.current = 'idle';
         setPhase('idle');
         setInterimTranscript('');
       };
@@ -436,7 +665,14 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
           void processUserPrompt(captured);
         } else {
           setInterimTranscript('');
-          setPhase((prev) => (prev === 'listening' ? 'idle' : prev));
+          setPhase((prev) => {
+            const next = prev === 'listening' ? 'idle' : prev;
+            phaseRef.current = next;
+            return next;
+          });
+          if (continuousModeRef.current) {
+            scheduleContinuousResume(500);
+          }
         }
       };
 
@@ -444,6 +680,7 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
       recognition.start();
     } catch {
       setErrorMessage(copy.voiceSearchError);
+      phaseRef.current = 'idle';
       setPhase('idle');
     }
   }, [
@@ -451,11 +688,46 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
     copy.voiceSearchError,
     copy.voiceSearchNoSpeech,
     copy.voiceSearchUnsupported,
+    onBeforeStartListening,
     processUserPrompt,
+    scheduleContinuousResume,
     speechLang,
     stopRecognition,
     stopSpeaking,
   ]);
+
+  startListeningRef.current = startListening;
+
+  // Toggle global continuous listening ON/OFF instantly from anywhere in the app
+  const handleToggleContinuousMode = useCallback(() => {
+    if (continuousModeRef.current) {
+      continuousModeRef.current = false;
+      setContinuousMode(false);
+      stopRecognition();
+      stopSpeaking(false);
+      setErrorMessage(null);
+      return;
+    }
+
+    if (!speechSupported) {
+      setErrorMessage(copy.voiceSearchUnsupported);
+      onOpen();
+      return;
+    }
+
+    continuousModeRef.current = true;
+    setContinuousMode(true);
+    setErrorMessage(null);
+    startListening();
+  }, [copy.voiceSearchUnsupported, onOpen, speechSupported, startListening, stopRecognition, stopSpeaking]);
+
+  // Restart active listening smoothly when user switches speechLang while in continuous mode
+  useEffect(() => {
+    if (continuousModeRef.current && phaseRef.current === 'listening') {
+      stopRecognition();
+      scheduleContinuousResume(200);
+    }
+  }, [speechLang, scheduleContinuousResume, stopRecognition]);
 
   const handleMicButtonClick = () => {
     if (phase === 'listening') {
@@ -471,7 +743,7 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
       return;
     }
     if (phase === 'speaking') {
-      stopSpeaking();
+      stopSpeaking(false);
       startListening();
       return;
     }
@@ -486,7 +758,7 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
       const next = !prev;
       mutedRef.current = next;
       if (next) {
-        stopSpeaking();
+        stopSpeaking(true);
       }
       return next;
     });
@@ -497,42 +769,38 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
     const cleaned = textInput.trim();
     if (!cleaned || phase === 'thinking') return;
     setTextInput('');
+    stopRecognition();
     void processUserPrompt(cleaned);
   };
 
-  const handleCloseModal = useCallback(() => {
-    stopRecognition();
-    stopSpeaking();
-    if (requestAbortRef.current) {
-      requestAbortRef.current.abort();
-      requestAbortRef.current = null;
-    }
-    setPhase('idle');
+  // Minimizing/closing the drawer preserves continuous listening & dialogue context!
+  const handleMinimizeModal = useCallback(() => {
     onClose();
-  }, [onClose, stopRecognition, stopSpeaking]);
+  }, [onClose]);
 
   // Clean up on unmount
   useEffect(() => {
     return () => {
+      continuousModeRef.current = false;
       stopRecognition();
-      stopSpeaking();
+      stopSpeaking(false);
       if (requestAbortRef.current) {
         requestAbortRef.current.abort();
       }
     };
   }, [stopRecognition, stopSpeaking]);
 
-  // Close on Escape key
+  // Close drawer on Escape key
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        handleCloseModal();
+        handleMinimizeModal();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleCloseModal, isOpen]);
+  }, [handleMinimizeModal, isOpen]);
 
   const statusLabel =
     phase === 'listening'
@@ -541,30 +809,114 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
         ? copy.aiVoiceThinking
         : phase === 'speaking'
           ? copy.aiVoiceSpeaking
-          : copy.aiVoiceReady;
+          : continuousMode
+            ? lang === 'km'
+              ? 'ស្តាប់បន្តបន្ទាប់កំពុងបើក'
+              : 'Continuous listening on'
+            : copy.aiVoiceReady;
 
   const samplePrompts = lang === 'km' ? SAMPLE_PROMPTS_KM : SAMPLE_PROMPTS_EN;
+  const latestAssistantTurn = [...turns].reverse().find((item) => item.role === 'assistant');
+
+  const floatingBottomClass = hasActiveMiniPlayer
+    ? 'bottom-36 lg:bottom-24'
+    : isFullWatchOpen
+      ? 'bottom-5 lg:bottom-6'
+      : 'bottom-18 lg:bottom-6';
 
   return (
     <>
-      {/* Floating Launcher Button (visible when modal is closed & player is not full-screen) */}
-      {!isOpen && showLauncher && (
-        <button
-          type="button"
-          onClick={onOpen}
-          aria-label={copy.aiVoiceTitle}
-          title={copy.aiVoiceTitle}
-          className={`fixed right-4 lg:right-6 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-3.5 sm:px-4 rounded-full bg-[#FF0000] hover:bg-[#D90000] active:scale-[0.97] text-white shadow-[0_10px_28px_rgba(255,0,0,0.35)] border border-white/15 transition-all duration-150 cursor-pointer ${
-            hasActiveMiniPlayer ? 'bottom-36 lg:bottom-24' : 'bottom-18 lg:bottom-6'
-          }`}
+      {/* Persistent Global Floating Voice Dock (always accessible across tabs & watch view) */}
+      {!isOpen && (
+        <div
+          className={`fixed right-3 sm:right-5 z-40 flex flex-col items-end gap-2 ${floatingBottomClass}`}
         >
-          <span className="relative flex items-center justify-center w-6 h-6">
-            <Mic className="w-5 h-5" />
-          </span>
-          <span className="text-xs sm:text-sm font-semibold tracking-tight pr-0.5">
-            {lang === 'km' ? 'ជំនួយការ AI' : 'AI Voice'}
-          </span>
-        </button>
+          {/* Compact live hands-free status chip while Continuous Listening or AI speech is active */}
+          {(continuousMode || phase !== 'idle') && (
+            <button
+              type="button"
+              onClick={onOpen}
+              className="max-w-[82vw] sm:max-w-[300px] rounded-2xl bg-[#161616]/95 text-white border border-white/15 shadow-2xl px-3.5 py-2 flex items-center gap-2.5 text-left backdrop-blur-md cursor-pointer hover:bg-[#222222] transition-colors"
+            >
+              {phase === 'listening' ? (
+                <span className="relative flex h-2.5 w-2.5 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FF0000] opacity-80" />
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#FF0000]" />
+                </span>
+              ) : phase === 'thinking' ? (
+                <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+              ) : phase === 'speaking' ? (
+                <Volume2 className="w-3.5 h-3.5 text-emerald-400 animate-pulse shrink-0" />
+              ) : (
+                <Radio className="w-3.5 h-3.5 text-[#FF0000] shrink-0" />
+              )}
+              <span className="text-xs font-medium truncate">
+                {phase === 'listening' && interimTranscript
+                  ? interimTranscript
+                  : phase === 'speaking' && latestAssistantTurn
+                    ? latestAssistantTurn.text
+                    : statusLabel}
+              </span>
+            </button>
+          )}
+
+          {/* Dual Quick-Access Control Pill: Instant Global Continuous Listening Toggle + Open Widget */}
+          <div className="inline-flex items-center gap-1.5 p-1 rounded-full bg-white/95 dark:bg-[#1A1A1A]/95 border border-[#E2E2E2] dark:border-[#333333] shadow-[0_10px_30px_rgba(0,0,0,0.22)] backdrop-blur-md">
+            {/* Global Continuous Listening Instant Toggle */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={continuousMode}
+              onClick={handleToggleContinuousMode}
+              aria-label={
+                continuousMode
+                  ? lang === 'km'
+                    ? 'បិទការស្តាប់ជាបន្តបន្ទាប់ AI'
+                    : 'Stop continuous AI listening'
+                  : lang === 'km'
+                    ? 'បើកការស្តាប់ជាបន្តបន្ទាប់ AI'
+                    : 'Start continuous AI listening'
+              }
+              title={
+                continuousMode
+                  ? lang === 'km'
+                    ? 'បិទការស្តាប់បន្តបន្ទាប់'
+                    : 'Deactivate continuous listening'
+                  : lang === 'km'
+                    ? 'បើកការស្តាប់បន្តបន្ទាប់ (Hands-free)'
+                    : 'Activate continuous listening'
+              }
+              className={`relative inline-flex items-center justify-center w-11 h-11 rounded-full transition-all cursor-pointer ${
+                continuousMode
+                  ? 'bg-[#FF0000] text-white shadow-[0_0_0_4px_rgba(255,0,0,0.22)]'
+                  : 'bg-[#F2F2F2] dark:bg-[#2A2A2A] text-[#0F0F0F] dark:text-[#F1F1F1] hover:bg-[#E5E5E5] dark:hover:bg-[#383838]'
+              }`}
+            >
+              {continuousMode && phase === 'listening' && (
+                <span className="absolute inset-0 rounded-full bg-[#FF0000] animate-ping opacity-35" />
+              )}
+              {phase === 'thinking' ? (
+                <Loader2 className="w-5 h-5 animate-spin relative z-10" />
+              ) : continuousMode ? (
+                <Mic className="w-5 h-5 relative z-10" />
+              ) : (
+                <MicOff className="w-4.5 h-4.5 relative z-10" />
+              )}
+            </button>
+
+            {/* Open Full Assistant Widget & Transcript */}
+            <button
+              type="button"
+              onClick={onOpen}
+              aria-label={copy.aiVoiceTitle}
+              title={copy.aiVoiceTitle}
+              className="inline-flex items-center gap-2 min-h-[44px] pl-2.5 pr-3.5 rounded-full bg-[#FF0000] hover:bg-[#D90000] active:scale-[0.98] text-white text-xs sm:text-sm font-semibold transition-all cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span>{lang === 'km' ? 'ជំនួយការ AI' : 'AI Voice'}</span>
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Floating / Bottom-Sheet Khmer AI Voice Assistant Widget */}
@@ -576,11 +928,11 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
           className="fixed inset-0 sm:inset-auto sm:bottom-6 sm:right-6 z-50 flex items-end sm:items-end justify-center sm:justify-end bg-black/55 sm:bg-transparent backdrop-blur-[2px] sm:backdrop-blur-none"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
-              handleCloseModal();
+              handleMinimizeModal();
             }
           }}
         >
-          <div className="w-full sm:w-[410px] max-h-[86dvh] sm:max-h-[620px] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#181818] border-t sm:border border-[#E5E5E5] dark:border-[#2F2F2F] shadow-2xl overflow-hidden">
+          <div className="w-full sm:w-[420px] max-h-[86dvh] sm:max-h-[640px] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#181818] border-t sm:border border-[#E5E5E5] dark:border-[#2F2F2F] shadow-2xl overflow-hidden">
             {/* Mobile Drag Handle */}
             <div className="sm:hidden flex justify-center pt-2.5 pb-1">
               <span className="w-10 h-1 rounded-full bg-[#D9D9D9] dark:bg-[#3F3F3F]" />
@@ -653,7 +1005,7 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
                   <button
                     type="button"
                     onClick={() => {
-                      stopSpeaking();
+                      stopSpeaking(false);
                       setTurns([]);
                       setErrorMessage(null);
                     }}
@@ -665,11 +1017,11 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
                   </button>
                 )}
 
-                {/* Close Modal */}
+                {/* Minimize / Close Drawer */}
                 <button
                   type="button"
-                  onClick={handleCloseModal}
-                  aria-label={lang === 'km' ? 'បិទ' : 'Close'}
+                  onClick={handleMinimizeModal}
+                  aria-label={lang === 'km' ? 'បង្រួម' : 'Minimize'}
                   className="w-9 h-9 rounded-full flex items-center justify-center text-[#606060] dark:text-[#AAAAAA] hover:bg-[#F2F2F2] dark:hover:bg-[#272727] transition-colors cursor-pointer"
                 >
                   <X className="w-5 h-5" />
@@ -677,11 +1029,11 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
               </div>
             </div>
 
-            {/* Visual State Status Strip */}
+            {/* Visual State & Continuous Listening Control Strip */}
             <div
               role="status"
               aria-live="polite"
-              className={`px-4 py-2.5 border-b border-[#EFEFEF] dark:border-[#262626] flex items-center justify-between gap-3 transition-colors ${
+              className={`px-4 py-2.5 border-b border-[#EFEFEF] dark:border-[#262626] flex items-center justify-between gap-2.5 transition-colors ${
                 phase === 'listening'
                   ? 'bg-[#FF0000]/8 dark:bg-[#FF0000]/15'
                   : phase === 'thinking'
@@ -691,7 +1043,7 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
                       : 'bg-[#FAFAFA] dark:bg-[#141414]'
               }`}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
                 {phase === 'listening' ? (
                   <span className="relative flex h-3 w-3 shrink-0">
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FF0000] opacity-75" />
@@ -706,7 +1058,11 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
                     <span className="w-0.5 h-2.5 rounded-full bg-emerald-600 dark:bg-emerald-400 animate-pulse" />
                   </span>
                 ) : (
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#CCCCCC] dark:bg-[#4A4A4A] shrink-0" />
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      continuousMode ? 'bg-[#FF0000]' : 'bg-[#CCCCCC] dark:bg-[#4A4A4A]'
+                    }`}
+                  />
                 )}
 
                 <span
@@ -724,28 +1080,51 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
                 </span>
               </div>
 
-              {phase === 'speaking' && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {phase === 'speaking' && (
+                  <button
+                    type="button"
+                    onClick={() => stopSpeaking(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-700 dark:text-emerald-300 text-xs font-semibold cursor-pointer"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>{copy.aiVoiceStopSpeaking}</span>
+                  </button>
+                )}
+
+                {/* Continuous Listening Switch inside Widget */}
                 <button
                   type="button"
-                  onClick={stopSpeaking}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-700 dark:text-emerald-300 text-xs font-semibold shrink-0 cursor-pointer"
+                  role="switch"
+                  aria-checked={continuousMode}
+                  onClick={handleToggleContinuousMode}
+                  className={`inline-flex items-center gap-1.5 min-h-[30px] pl-2.5 pr-1.5 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
+                    continuousMode
+                      ? 'bg-[#FF0000]/15 text-[#D90000] dark:text-[#FF6B6B] border border-[#FF0000]/30'
+                      : 'bg-white dark:bg-[#242424] text-[#606060] dark:text-[#AAAAAA] border border-[#E0E0E0] dark:border-[#363636]'
+                  }`}
                 >
-                  <Square className="w-3 h-3 fill-current" />
-                  <span>{copy.aiVoiceStopSpeaking}</span>
+                  <span>{lang === 'km' ? 'ស្តាប់បន្ត' : 'Hands-free'}</span>
+                  <span
+                    aria-hidden="true"
+                    className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                      continuousMode ? 'bg-[#FF0000]' : 'bg-[#CCCCCC] dark:bg-[#444444]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${
+                        continuousMode ? 'translate-x-3.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </span>
                 </button>
-              )}
-
-              {phase === 'idle' && muted && (
-                <span className="text-[11px] font-medium text-[#606060] dark:text-[#AAAAAA] shrink-0">
-                  {copy.aiVoiceMutedState}
-                </span>
-              )}
+              </div>
             </div>
 
             {/* Live Transcript Conversation Area */}
             <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3 min-h-[220px]">
               {turns.length === 0 && !interimTranscript && (
-                <div className="py-4 text-center space-y-3">
+                <div className="py-3 text-center space-y-3">
                   <p className="text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1] leading-relaxed">
                     {copy.aiVoiceWelcome}
                   </p>
@@ -756,9 +1135,10 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
                         type="button"
                         disabled={phase === 'thinking'}
                         onClick={() => void processUserPrompt(prompt)}
-                        className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-[#F2F2F2] dark:bg-[#242424] hover:bg-[#E8E8E8] dark:hover:bg-[#303030] text-left text-xs sm:text-sm text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer"
+                        className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-[#F2F2F2] dark:bg-[#242424] hover:bg-[#E8E8E8] dark:hover:bg-[#303030] text-left text-xs sm:text-sm text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer flex items-center gap-2"
                       >
-                        “{prompt}”
+                        <MessageSquare className="w-3.5 h-3.5 text-[#FF0000] shrink-0" />
+                        <span>“{prompt}”</span>
                       </button>
                     ))}
                   </div>
@@ -767,6 +1147,7 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
 
               {turns.map((turn) => {
                 const isUser = turn.role === 'user';
+                const turnActions = turn.actions ?? [];
                 return (
                   <div
                     key={turn.id}
@@ -776,7 +1157,7 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
                       {isUser ? copy.aiVoiceYou : copy.aiVoiceAssistantLabel}
                     </span>
                     <div
-                      className={`max-w-[86%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                      className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
                         isUser
                           ? 'bg-[#FF0000] text-white rounded-br-md'
                           : 'bg-[#F2F2F2] dark:bg-[#252525] text-[#0F0F0F] dark:text-[#F1F1F1] rounded-bl-md'
@@ -801,19 +1182,20 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
                             <span>{copy.aiVoiceReplay}</span>
                           </button>
 
-                          {turn.searchQuery && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onSearchVideos(turn.searchQuery!);
-                                handleCloseModal();
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white dark:bg-[#181818] border border-[#E0E0E0] dark:border-[#3A3A3A] text-[11px] font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] hover:border-[#FF0000] transition-colors cursor-pointer"
-                            >
-                              <Search className="w-3 h-3 text-[#FF0000]" />
-                              <span className="truncate max-w-[180px]">{turn.searchQuery}</span>
-                            </button>
-                          )}
+                          {turnActions.map((act, idx) => {
+                            const { icon, label } = formatActionLabel(act, lang);
+                            return (
+                              <button
+                                key={`${turn.id}_act_${idx}`}
+                                type="button"
+                                onClick={() => onExecuteAction(act)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-[#181818] border border-[#E0E0E0] dark:border-[#3A3A3A] text-[11px] font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] hover:border-[#FF0000] transition-colors cursor-pointer"
+                              >
+                                {icon}
+                                <span className="truncate max-w-[190px]">{label}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -885,7 +1267,7 @@ export const KhmerVoiceAssistantModal: React.FC<KhmerVoiceAssistantModalProps> =
                   )}
                 </form>
 
-                {/* Primary Microphone Trigger Button */}
+                {/* Primary Push-to-Talk / Stop Microphone Button */}
                 <button
                   type="button"
                   disabled={phase === 'thinking' || !speechSupported}

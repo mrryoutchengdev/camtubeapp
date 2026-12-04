@@ -17,7 +17,10 @@ import {
   getFeedKeywordsConfig,
   pickRandomFeedKeywords,
 } from './src/server/feedKeywords.ts';
-import { geminiKeyManager } from './src/server/geminiKeyManager.ts';
+import {
+  geminiKeyManager,
+  type GeminiFunctionDeclaration,
+} from './src/server/geminiKeyManager.ts';
 import { quotaManager } from './src/server/quota.ts';
 import { telegramBot, type TelegramUpdate } from './src/server/telegramBot.ts';
 import {
@@ -55,6 +58,9 @@ import type {
   VideoCategory,
   VideoCommentRecord,
   VideoInteractionRecord,
+  VoiceAssistantAction,
+  VoiceAssistantNavigationTarget,
+  VoiceAssistantPlaybackAction,
   WatchHistoryRecord,
   WatchLaterRecord,
   YouTubeVideo,
@@ -485,13 +491,99 @@ export function createApiApp(): express.Express {
     res.json({ ok: true, stats, keys });
   });
 
-  // Real-time Khmer AI Voice Assistant ("ជំនួយការសំឡេង AI")
+  // Real-time Khmer AI Voice Assistant ("ជំនួយការសំឡេង AI") with Gemini Function Calling
+  const CAMTUBE_VOICE_TOOLS: GeminiFunctionDeclaration[] = [
+    {
+      name: 'search_content',
+      description:
+        'Search CamTube for videos, Khmer songs, movies, cartoons, karaoke, news, or channels. Use whenever the user asks to search, find, look up, watch, or play a specific song, movie, topic, or channel.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          query: {
+            type: 'STRING',
+            description:
+              'Clean search keywords in Khmer or English (e.g. "VannDa", "រឿងខ្មែរ", "តុក្កតា និយាយខ្មែរ", "Hang Meas").',
+          },
+          autoPlayTopResult: {
+            type: 'BOOLEAN',
+            description:
+              'Set true if the user asked to directly play/open/listen to a specific video or song immediately; false if they want to browse search results.',
+          },
+        },
+        required: ['query'],
+      },
+    },
+    {
+      name: 'control_media_playback',
+      description:
+        'Control CamTube video/music playback: play or resume current video, pause playback, stop and close the player, skip to next or previous video, or play a numbered/named video currently visible on screen.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          action: {
+            type: 'STRING',
+            description: 'Media playback command to execute.',
+            enum: ['play', 'resume', 'pause', 'stop', 'next', 'previous', 'play_video'],
+          },
+          videoIndex: {
+            type: 'INTEGER',
+            description:
+              '1-based index of a visible video on screen when action is "play_video" (e.g. 1 for first video, 2 for second).',
+          },
+          videoTitleHint: {
+            type: 'STRING',
+            description:
+              'Optional title or keyword hint of a visible video to play when action is "play_video".',
+          },
+        },
+        required: ['action'],
+      },
+    },
+    {
+      name: 'navigate_app',
+      description:
+        'Navigate between sections of the CamTube app: home feed, shorts, subscriptions, playlists, settings/profile ("you"), or go back.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          destination: {
+            type: 'STRING',
+            description: 'Target CamTube tab or screen.',
+            enum: ['home', 'shorts', 'subscriptions', 'playlists', 'settings', 'library', 'back'],
+          },
+        },
+        required: ['destination'],
+      },
+    },
+  ];
+
+  const VALID_NAV_TARGETS = new Set<VoiceAssistantNavigationTarget>([
+    'home',
+    'shorts',
+    'subscriptions',
+    'playlists',
+    'settings',
+    'library',
+    'back',
+  ]);
+  const VALID_PLAYBACK_ACTIONS = new Set<VoiceAssistantPlaybackAction>([
+    'play',
+    'resume',
+    'pause',
+    'stop',
+    'next',
+    'previous',
+    'play_video',
+  ]);
+
   app.post('/api/ai/voice-assistant', async (req, res) => {
     setNoCacheHeaders(res);
     const body = (req.body || {}) as {
       transcript?: unknown;
       lang?: unknown;
       history?: unknown;
+      appContext?: unknown;
     };
     const rawTranscript =
       typeof body.transcript === 'string' ? body.transcript.normalize('NFC').trim() : '';
@@ -506,7 +598,7 @@ export function createApiApp(): express.Express {
     const inputLang: 'km' | 'en' = body.lang === 'en' ? 'en' : 'km';
     const rawHistory = Array.isArray(body.history) ? body.history : [];
     const safeHistory: Array<{ role: 'user' | 'model'; text: string }> = [];
-    for (const item of rawHistory.slice(-6)) {
+    for (const item of rawHistory.slice(-10)) {
       if (!item || typeof item !== 'object') continue;
       const entry = item as { role?: unknown; text?: unknown };
       const text = typeof entry.text === 'string' ? entry.text.normalize('NFC').trim() : '';
@@ -517,27 +609,77 @@ export function createApiApp(): express.Express {
       });
     }
 
+    // Build compact live CamTube screen context so Gemini can reference playing/visible videos
+    const ctxObj =
+      body.appContext && typeof body.appContext === 'object'
+        ? (body.appContext as {
+            activeTab?: unknown;
+            activeChannelTitle?: unknown;
+            activeVideoTitle?: unknown;
+            isVideoPlaying?: unknown;
+            isPlayerMinimized?: unknown;
+            visibleVideoTitles?: unknown;
+          })
+        : null;
+
+    const contextLines: string[] = [];
+    if (ctxObj) {
+      if (typeof ctxObj.activeTab === 'string' && ctxObj.activeTab.trim()) {
+        contextLines.push(`Current CamTube tab: ${ctxObj.activeTab.trim().slice(0, 40)}`);
+      }
+      if (typeof ctxObj.activeChannelTitle === 'string' && ctxObj.activeChannelTitle.trim()) {
+        contextLines.push(`Viewing channel: ${ctxObj.activeChannelTitle.trim().slice(0, 80)}`);
+      }
+      if (typeof ctxObj.activeVideoTitle === 'string' && ctxObj.activeVideoTitle.trim()) {
+        const playState = ctxObj.isVideoPlaying ? 'playing' : 'paused';
+        contextLines.push(
+          `Active video in player (${playState}): "${ctxObj.activeVideoTitle.trim().slice(0, 100)}"`
+        );
+      } else {
+        contextLines.push('Active video in player: none');
+      }
+      if (Array.isArray(ctxObj.visibleVideoTitles) && ctxObj.visibleVideoTitles.length > 0) {
+        const numbered = ctxObj.visibleVideoTitles
+          .slice(0, 5)
+          .map((t, i) => `${i + 1}. ${String(t).trim().slice(0, 80)}`)
+          .join(' | ');
+        contextLines.push(`Top visible videos on screen: ${numbered}`);
+      }
+    }
+
     const systemInstruction = [
-      'អ្នកគឺជា "ជំនួយការសំឡេង AI" (Khmer AI Voice Assistant) ដ៏រួសរាយ រាក់ទាក់ និងគួរសម សម្រាប់កម្មវិធីវីដេអូ CamTube។',
+      'អ្នកគឺជា "ជំនួយការសំឡេង AI" ដ៏រួសរាយ គួរសម និងឆ្លាតវៃសម្រាប់កម្មវិធីវីដេអូ CamTube។',
       'ច្បាប់សំខាន់ៗ:',
-      '1. ត្រូវឆ្លើយតបជាភាសាខ្មែរ (អក្សរខ្មែរ) ដោយធម្មជាតិ គួរសម (ប្រើពាក្យ "បាទ/ចាស" ឬ "សូមអរគុណ") ខ្លី និងច្បាស់លាស់ (ត្រឹម ១ ទៅ ២ ប្រយោគខ្លីៗ ងាយស្រួលអានជាសំឡេង TTS) ទោះអ្នកប្រើប្រាស់និយាយខ្មែរ ឬអង់គ្លេសក៏ដោយ។',
-      '2. ប្រសិនបើអ្នកប្រើប្រាស់សុំស្វែងរក បើក ឬចាក់វីដេអូ ចម្រៀង ភាពយន្ត តុក្កតា ខារ៉ាអូខេ ឬឆានែលលើ CamTube សូមដកស្រង់ពាក្យស្វែងរកស្អាតៗដាក់ក្នុង "searchQuery" (ឧ. "VannDa", "រឿងខ្មែរ", "តុក្កតា និយាយខ្មែរ") ហើយឆ្លើយបញ្ជាក់ខ្លីៗជាភាសាខ្មែរ (ឧ. "បាទ អូខេ ខ្ញុំកំពុងស្វែងរកចម្រៀងវណ្ណដាជូនអ្នកឥឡូវនេះ!")។',
-      '3. ប្រសិនបើអ្នកប្រើប្រាស់គ្រាន់តែសួរសំណួរទូទៅ សួរសុខទុក្ខ ឬជជែកលេង សូមទុក "searchQuery" ជា "" (empty string) ហើយឆ្លើយតបយ៉ាងរួសរាយជាភាសាខ្មែរ។',
-      '4. កុំប្រើ Markdown (*, #, bullet points, emoji ច្រើនពេក) ដើម្បីឱ្យសំឡេងអានឮពិរោះ និងធម្មជាតិ។',
-      '5. ត្រឡប់លទ្ធផលជា JSON ត្រឹមត្រូវតាមទម្រង់: {"replyKhmer": string, "searchQuery": string}',
+      '1. ត្រូវឆ្លើយតបជាភាសាខ្មែរ (អក្សរខ្មែរ) តែមួយគត់ ដោយធម្មជាតិ គួរសម (ប្រើពាក្យ "បាទ/ចាស", "សូមអរគុណ", "អូខេ") ខ្លី និងច្បាស់លាស់ (ត្រឹម ១ ទៅ ២ ប្រយោគខ្លីៗ ងាយស្រួលអានជាសំឡេង TTS) ទោះអ្នកប្រើប្រាស់និយាយខ្មែរ ឬអង់គ្លេសក៏ដោយ។',
+      '2. ប្រើប្រាស់ Function Calls ដោយស្វ័យប្រវត្តិនៅពេលអ្នកប្រើប្រាស់បញ្ជា:',
+      '   - ហៅ `search_content` នៅពេលសុំស្វែងរក រកមើល ឬបើកចម្រៀង ភាពយន្ត តុក្កតា ខារ៉ាអូខេ ឬឆានែល (ដាក់ autoPlayTopResult=true បើសុំឱ្យចាក់ភ្លាមៗ)។',
+      '   - ហៅ `control_media_playback` នៅពេលសុំចាក់ (play/resume), ផ្អាក (pause), បញ្ឈប់/បិទវីដេអូ (stop), ប្តូរទៅវីដេអូបន្ទាប់ (next), ត្រឡប់វីដេអូមុន (previous), ឬចាក់វីដេអូលេខរៀងណាមួយលើអេក្រង់ (play_video)។',
+      '   - ហៅ `navigate_app` នៅពេលសុំបើកទំព័រដើម (home), វីដេអូខ្លី (shorts), ការជាវ (subscriptions), បញ្ជីចាក់ (playlists), ការកំណត់/អ្នក (settings/library), ឬត្រឡប់ក្រោយ (back)។',
+      '3. រាល់ពេលហៅ Function រួច ត្រូវនិយាយបញ្ជាក់ខ្លីៗយ៉ាងគួរសមជាភាសាខ្មែរ (ឧ. "បាទ អូខេ ខ្ញុំបានផ្អាកវីដេអូជូនអ្នកហើយ។" ឬ "ចាស ខ្ញុំកំពុងបើកទំព័រការកំណត់ជូនអ្នកឥឡូវនេះ។")។',
+      '4. រក្សាការសន្ទនាឱ្យមានភាពជាប់លាប់តាមបរិបទមុនៗ ហើយកុំប្រើ Markdown (*, #, bullet points, backticks) ដើម្បីឱ្យសំឡេង TTS អានឮធម្មជាតិ។',
     ].join('\n');
 
-    const aiResult = await geminiKeyManager.generateText(
-      `[Input language hint: ${inputLang === 'km' ? 'km-KH' : 'en-US'}]\nUser said: ${rawTranscript}`,
-      {
-        model: 'gemini-4-hydrogen',
-        systemInstruction,
-        history: safeHistory,
-        thinkingLevel: 'LOW',
-        responseMimeType: 'application/json',
-        timeoutMs: 14000,
-      }
-    );
+    const promptWithContext = [
+      `[Input speech language: ${inputLang === 'km' ? 'km-KH' : 'en-US'}]`,
+      contextLines.length > 0 ? `[CamTube App State]\n${contextLines.join('\n')}` : '',
+      `User said: ${rawTranscript}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const aiResult = await geminiKeyManager.generateWithTools(promptWithContext, {
+      model: 'gemini-4-hydrogen',
+      systemInstruction,
+      history: safeHistory,
+      functionDeclarations: CAMTUBE_VOICE_TOOLS,
+      thinkingLevel: 'LOW',
+      timeoutMs: 15000,
+      buildToolResponse: (call) => ({
+        status: 'executed_on_camtube',
+        functionName: call.name,
+        arguments: call.args,
+      }),
+    });
 
     if (!aiResult.ok) {
       if (aiResult.reason === 'no_keys') {
@@ -552,7 +694,8 @@ export function createApiApp(): express.Express {
         return res.status(429).json({
           ok: false,
           reason: 'all_exhausted',
-          error: 'All configured Gemini API keys reached their quota limit. Please try again shortly or reset quota.',
+          error:
+            'All configured Gemini API keys reached their quota limit. Please try again shortly or reset quota.',
           errorKm: 'Gemini API Keys ទាំងអស់បានដល់កម្រិតកំណត់ (Quota) ហើយ។ សូមរង់ចាំបន្តិច ឬ Reset Quota។',
           attempts: aiResult.attempts,
         });
@@ -566,31 +709,84 @@ export function createApiApp(): express.Express {
       });
     }
 
-    let replyKhmer = '';
-    let searchQuery = '';
+    // Validate & normalize autonomous function calls emitted by Gemini
+    const actions: VoiceAssistantAction[] = [];
+    let primarySearchQuery = '';
 
-    const rawText = (aiResult.data || '').trim();
-    if (rawText) {
-      try {
-        const cleanedJson = rawText
-          .replace(/^```(?:json)?\s*/i, '')
-          .replace(/\s*```$/i, '')
-          .trim();
-        const parsed = JSON.parse(cleanedJson) as {
-          replyKhmer?: unknown;
-          reply?: unknown;
-          searchQuery?: unknown;
+    for (const fc of aiResult.data.functionCalls) {
+      if (fc.name === 'search_content') {
+        const query =
+          typeof fc.args.query === 'string' ? fc.args.query.normalize('NFC').trim().slice(0, 120) : '';
+        if (query) {
+          const autoPlayTopResult = Boolean(fc.args.autoPlayTopResult);
+          actions.push({ type: 'search_content', query, autoPlayTopResult });
+          if (!primarySearchQuery) primarySearchQuery = query;
+        }
+      } else if (fc.name === 'control_media_playback') {
+        const rawAction = String(fc.args.action || '').trim().toLowerCase() as VoiceAssistantPlaybackAction;
+        if (VALID_PLAYBACK_ACTIONS.has(rawAction)) {
+          const videoIndex =
+            typeof fc.args.videoIndex === 'number' && Number.isFinite(fc.args.videoIndex)
+              ? Math.max(1, Math.min(20, Math.floor(fc.args.videoIndex)))
+              : undefined;
+          const videoTitleHint =
+            typeof fc.args.videoTitleHint === 'string' && fc.args.videoTitleHint.trim()
+              ? fc.args.videoTitleHint.normalize('NFC').trim().slice(0, 120)
+              : undefined;
+          actions.push({
+            type: 'control_media_playback',
+            action: rawAction,
+            videoIndex,
+            videoTitleHint,
+          });
+        }
+      } else if (fc.name === 'navigate_app') {
+        const rawDest = String(fc.args.destination || '').trim().toLowerCase() as VoiceAssistantNavigationTarget;
+        if (VALID_NAV_TARGETS.has(rawDest)) {
+          actions.push({
+            type: 'navigate_app',
+            destination: rawDest,
+          });
+        }
+      }
+    }
+
+    let replyKhmer = (aiResult.data.text || '')
+      .replace(/[*#`_]+/g, '')
+      .normalize('NFC')
+      .trim()
+      .slice(0, 480);
+
+    // If Gemini executed a tool call cleanly without emitting follow-up confirmation text,
+    // compose a concise polite Khmer verbal confirmation matching the executed action.
+    if (!replyKhmer && actions.length > 0) {
+      const first = actions[0];
+      if (first.type === 'search_content') {
+        replyKhmer = first.autoPlayTopResult
+          ? `បាទ អូខេ ខ្ញុំកំពុងស្វែងរក និងចាក់ «${first.query}» ជូនអ្នកឥឡូវនេះ។`
+          : `បាទ អូខេ ខ្ញុំកំពុងស្វែងរក «${first.query}» ជូនអ្នកឥឡូវនេះ។`;
+      } else if (first.type === 'control_media_playback') {
+        const map: Record<VoiceAssistantPlaybackAction, string> = {
+          play: 'បាទ ខ្ញុំបានចាក់វីដេអូជូនអ្នកហើយ។',
+          resume: 'បាទ ខ្ញុំបានបន្តចាក់វីដេអូជូនអ្នកហើយ។',
+          pause: 'បាទ ខ្ញុំបានផ្អាកវីដេអូជូនអ្នកហើយ។',
+          stop: 'បាទ ខ្ញុំបានបញ្ឈប់ និងបិទវីដេអូជូនអ្នកហើយ។',
+          next: 'បាទ ខ្ញុំកំពុងប្តូរទៅវីដេអូបន្ទាប់ជូនអ្នក។',
+          previous: 'បាទ ខ្ញុំកំពុងត្រឡប់ទៅវីដេអូមុនជូនអ្នក។',
+          play_video: 'បាទ អូខេ ខ្ញុំកំពុងបើកចាក់វីដេអូជូនអ្នកឥឡូវនេះ។',
         };
-        if (typeof parsed.replyKhmer === 'string' && parsed.replyKhmer.trim()) {
-          replyKhmer = parsed.replyKhmer.normalize('NFC').trim().slice(0, 480);
-        } else if (typeof parsed.reply === 'string' && parsed.reply.trim()) {
-          replyKhmer = parsed.reply.normalize('NFC').trim().slice(0, 480);
-        }
-        if (typeof parsed.searchQuery === 'string' && parsed.searchQuery.trim()) {
-          searchQuery = parsed.searchQuery.normalize('NFC').trim().slice(0, 120);
-        }
-      } catch {
-        replyKhmer = rawText.replace(/[*#`_]+/g, '').normalize('NFC').trim().slice(0, 480);
+        replyKhmer = map[first.action];
+      } else if (first.type === 'navigate_app') {
+        const navMap: Record<VoiceAssistantNavigationTarget, string> = {
+          home: 'បាទ ខ្ញុំបាននាំអ្នកត្រឡប់ទៅទំព័រដើមហើយ។',
+          shorts: 'បាទ ខ្ញុំកំពុងបើកទំព័រវីដេអូខ្លីជូនអ្នក។',
+          subscriptions: 'បាទ ខ្ញុំកំពុងបើកទំព័រការជាវជូនអ្នក។',
+          playlists: 'បាទ ខ្ញុំកំពុងបើកបញ្ជីចាក់ជូនអ្នក។',
+          settings: 'បាទ ខ្ញុំកំពុងបើកការកំណត់កម្មវិធីជូនអ្នក។',
+          library: 'បាទ ខ្ញុំកំពុងបើកបណ្ណាល័យរបស់អ្នកជូន។',
+          back: 'បាទ ខ្ញុំបានត្រឡប់ទៅទំព័រមុនជូនអ្នកហើយ។',
+        };
+        replyKhmer = navMap[first.destination];
       }
     }
 
@@ -606,7 +802,8 @@ export function createApiApp(): express.Express {
     return res.json({
       ok: true,
       replyKhmer,
-      searchQuery: searchQuery || undefined,
+      searchQuery: primarySearchQuery || undefined,
+      actions,
       keySource: aiResult.source,
       attempts: aiResult.attempts,
     });

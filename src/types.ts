@@ -94,11 +94,56 @@ export interface GeminiApiKeySummary {
 
 export type VoiceAssistantPhase = 'idle' | 'listening' | 'thinking' | 'speaking';
 
+export type VoiceAssistantNavigationTarget =
+  | 'home'
+  | 'shorts'
+  | 'subscriptions'
+  | 'playlists'
+  | 'settings'
+  | 'library'
+  | 'back';
+
+export type VoiceAssistantPlaybackAction =
+  | 'play'
+  | 'resume'
+  | 'pause'
+  | 'stop'
+  | 'next'
+  | 'previous'
+  | 'play_video';
+
+export type VoiceAssistantAction =
+  | {
+      type: 'search_content';
+      query: string;
+      autoPlayTopResult?: boolean;
+    }
+  | {
+      type: 'control_media_playback';
+      action: VoiceAssistantPlaybackAction;
+      videoIndex?: number;
+      videoTitleHint?: string;
+    }
+  | {
+      type: 'navigate_app';
+      destination: VoiceAssistantNavigationTarget;
+    };
+
+export interface VoiceAssistantAppContext {
+  activeTab: string;
+  activeChannelTitle?: string;
+  activeVideoTitle?: string;
+  isVideoPlaying?: boolean;
+  isPlayerMinimized?: boolean;
+  visibleVideoTitles?: string[];
+}
+
 export interface VoiceAssistantTurn {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   searchQuery?: string;
+  actions?: VoiceAssistantAction[];
   timestamp: string;
 }
 
@@ -106,6 +151,7 @@ export interface VoiceAssistantApiResponse {
   ok: true;
   replyKhmer: string;
   searchQuery?: string;
+  actions: VoiceAssistantAction[];
   keySource: GeminiApiKeySource;
   attempts: number;
 }

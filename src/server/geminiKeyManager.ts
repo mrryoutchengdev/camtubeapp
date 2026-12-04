@@ -106,6 +106,44 @@ export interface GeminiGenerateTextOptions {
   timeoutMs?: number;
 }
 
+export interface GeminiFunctionDeclaration {
+  name: string;
+  description: string;
+  parameters: {
+    type: 'OBJECT';
+    properties: Record<
+      string,
+      {
+        type: 'STRING' | 'NUMBER' | 'INTEGER' | 'BOOLEAN' | 'ARRAY' | 'OBJECT';
+        description: string;
+        enum?: string[];
+      }
+    >;
+    required?: string[];
+  };
+}
+
+export interface GeminiFunctionCall {
+  id?: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface GeminiGenerateWithToolsOptions {
+  model?: string;
+  systemInstruction?: string;
+  history?: GeminiChatMessage[];
+  functionDeclarations: GeminiFunctionDeclaration[];
+  thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
+  timeoutMs?: number;
+  buildToolResponse?: (call: GeminiFunctionCall) => Record<string, unknown>;
+}
+
+export interface GeminiToolTurnResult {
+  text: string;
+  functionCalls: GeminiFunctionCall[];
+}
+
 const GEMINI_KEY_REGEX = /^AIza[0-9A-Za-z_-]{25,60}$/;
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 const DEFAULT_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
@@ -1024,6 +1062,205 @@ class GeminiApiKeyManager {
 
       return text;
     });
+  }
+
+  /**
+   * Server-side Gemini Function Calling helper with automatic multi-key failover
+   * and two-turn `functionResponse` confirmation so the model produces polite
+   * natural conversational Khmer replies for every autonomous tool action.
+   */
+  async generateWithTools(
+    prompt: string,
+    options: GeminiGenerateWithToolsOptions
+  ): Promise<GeminiExecutionResult<GeminiToolTurnResult>> {
+    const model = (options.model || DEFAULT_GEMINI_MODEL).trim();
+    const timeoutMs = options.timeoutMs ?? 15000;
+
+    type GeminiContentPart = {
+      text?: string;
+      thought?: boolean;
+      thoughtSignature?: string;
+      functionCall?: {
+        id?: string;
+        name?: string;
+        args?: Record<string, unknown>;
+      };
+      functionResponse?: {
+        id?: string;
+        name: string;
+        response: Record<string, unknown>;
+      };
+    };
+
+    type GeminiContentObject = {
+      role?: string;
+      parts?: GeminiContentPart[];
+    };
+
+    const baseContents: GeminiContentObject[] = [];
+    if (Array.isArray(options.history) && options.history.length > 0) {
+      for (const msg of options.history.slice(-10)) {
+        const cleanText = String(msg.text || '').trim();
+        if (!cleanText) continue;
+        baseContents.push({
+          role: msg.role === 'model' ? 'model' : 'user',
+          parts: [{ text: cleanText.slice(0, 600) }],
+        });
+      }
+    }
+    baseContents.push({
+      role: 'user',
+      parts: [{ text: prompt }],
+    });
+
+    const invokeTurn = async (
+      contents: GeminiContentObject[],
+      includeTools: boolean
+    ): Promise<
+      GeminiExecutionResult<{
+        text: string;
+        functionCalls: GeminiFunctionCall[];
+        rawContent: GeminiContentObject | null;
+      }>
+    > => {
+      return this.executeWithGeminiApiKey(async (apiKey) => {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+        const body: Record<string, unknown> = { contents };
+
+        if (options.systemInstruction) {
+          body.systemInstruction = {
+            parts: [{ text: options.systemInstruction }],
+          };
+        }
+
+        if (includeTools && options.functionDeclarations.length > 0) {
+          body.tools = [{ functionDeclarations: options.functionDeclarations }];
+        }
+
+        if (options.thinkingLevel) {
+          body.generationConfig = {
+            thinkingConfig: {
+              thinkingLevel: options.thinkingLevel,
+            },
+          };
+        }
+
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+            'User-Agent': 'aistudio-build',
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+
+        if (!res.ok) {
+          const rawText = await res.text().catch(() => '');
+          const { statusText, message } = parseGeminiErrorPayload(rawText);
+          throw new GeminiHttpError(res.status, statusText, message || `HTTP ${res.status}`);
+        }
+
+        const payload = (await res.json()) as {
+          candidates?: Array<{
+            content?: GeminiContentObject;
+          }>;
+        };
+
+        const content = payload.candidates?.[0]?.content ?? null;
+        const parts = Array.isArray(content?.parts) ? content.parts : [];
+
+        const text = parts
+          .filter((part) => !part.thought && typeof part.text === 'string')
+          .map((part) => part.text || '')
+          .join('')
+          .trim();
+
+        const functionCalls: GeminiFunctionCall[] = [];
+        for (const part of parts) {
+          if (part.functionCall && typeof part.functionCall.name === 'string') {
+            functionCalls.push({
+              id: typeof part.functionCall.id === 'string' ? part.functionCall.id : undefined,
+              name: part.functionCall.name,
+              args:
+                part.functionCall.args && typeof part.functionCall.args === 'object'
+                  ? part.functionCall.args
+                  : {},
+            });
+          }
+        }
+
+        return {
+          text,
+          functionCalls,
+          rawContent: content,
+        };
+      });
+    };
+
+    // Turn 1: Ask model with CamTube function declarations
+    const turn1 = await invokeTurn(baseContents, true);
+    if (!turn1.ok) {
+      return turn1;
+    }
+
+    const { text: turn1Text, functionCalls, rawContent } = turn1.data;
+
+    // If model triggered one or more tool calls and did not emit a spoken reply yet,
+    // send the functionResponse turn back so Gemini crafts a polite Khmer confirmation.
+    if (functionCalls.length > 0 && !turn1Text && rawContent) {
+      const responseParts: GeminiContentPart[] = functionCalls.map((fc) => {
+        const resultPayload = options.buildToolResponse
+          ? options.buildToolResponse(fc)
+          : { status: 'executed', action: fc.name, args: fc.args };
+        return {
+          functionResponse: {
+            ...(fc.id ? { id: fc.id } : {}),
+            name: fc.name,
+            response: resultPayload,
+          },
+        };
+      });
+
+      const turn2Contents: GeminiContentObject[] = [
+        ...baseContents,
+        rawContent,
+        {
+          role: 'user',
+          parts: responseParts,
+        },
+      ];
+
+      const turn2 = await invokeTurn(turn2Contents, true);
+      if (turn2.ok && turn2.data.text) {
+        return {
+          ok: true,
+          data: {
+            text: turn2.data.text,
+            functionCalls,
+          },
+          source: turn2.source,
+          priority: turn2.priority,
+          keyId: turn2.keyId,
+          maskedKey: turn2.maskedKey,
+          attempts: turn1.attempts + turn2.attempts,
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      data: {
+        text: turn1Text,
+        functionCalls,
+      },
+      source: turn1.source,
+      priority: turn1.priority,
+      keyId: turn1.keyId,
+      maskedKey: turn1.maskedKey,
+      attempts: turn1.attempts,
+    };
   }
 
   /**

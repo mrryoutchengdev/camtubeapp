@@ -11,6 +11,7 @@ import type {
   VideoCommentRecord,
   VideoInteractionRecord,
   VoiceAssistantApiResponse,
+  VoiceAssistantAppContext,
   WatchHistoryRecord,
   WatchLaterRecord,
   YouTubeVideo,
@@ -1831,6 +1832,7 @@ export async function sendKhmerVoiceAssistantPrompt(params: {
   transcript: string;
   lang: 'km' | 'en';
   history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  appContext?: VoiceAssistantAppContext;
   signal?: AbortSignal;
 }): Promise<VoiceAssistantApiResponse> {
   const res = await fetch(resolveApiUrl('/api/ai/voice-assistant'), {
@@ -1840,6 +1842,7 @@ export async function sendKhmerVoiceAssistantPrompt(params: {
       transcript: params.transcript,
       lang: params.lang,
       history: params.history ?? [],
+      appContext: params.appContext,
     }),
     signal: params.signal,
   });
@@ -1857,7 +1860,10 @@ export async function sendKhmerVoiceAssistantPrompt(params: {
     throw new Error(errMsg);
   }
 
-  return payload;
+  return {
+    ...payload,
+    actions: Array.isArray(payload.actions) ? payload.actions : [],
+  };
 }
 
 export async function fetchKhmerTtsAudioBlob(
