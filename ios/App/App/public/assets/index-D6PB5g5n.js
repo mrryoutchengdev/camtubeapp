@@ -53184,6 +53184,13 @@ function usePWAInstall() {
 // src/components/DownloadApkButton.tsx
 var REPO_SLUG_REGEX = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
 var DEFAULT_RELEASE_REPO = "mrryoutchengdev/camtubeapp";
+function getBuildSourceVersion() {
+	return "1.0.2".trim().replace(/^v/i, "");
+}
+function normalizeVersion(value, fallback) {
+	if (typeof value !== "string") return fallback;
+	return value.trim().replace(/^v/i, "") || fallback;
+}
 function resolveReleaseRepo() {
 	const envRepo = "mrryoutchengdev/camtubeapp".trim().replace(/\/+$/, "").replace(/\.git$/i, "");
 	if (REPO_SLUG_REGEX.test(envRepo)) return envRepo;
@@ -53191,6 +53198,17 @@ function resolveReleaseRepo() {
 }
 var cachedReleaseAssets = null;
 var releaseFetchPromise = null;
+var cachedSourceVersions = null;
+var versionFetchPromise = null;
+function buildDefaultVersions() {
+	const base = getBuildSourceVersion();
+	return {
+		pwa: base,
+		android: base,
+		windows: base,
+		mac: base
+	};
+}
 function buildDefaultReleaseAssets(repoSlug) {
 	const [owner, repo] = repoSlug.split("/");
 	const base = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`;
@@ -53199,6 +53217,28 @@ function buildDefaultReleaseAssets(repoSlug) {
 		windowsExe: base,
 		macDmg: base
 	};
+}
+async function resolveSourceCodeVersions() {
+	if (cachedSourceVersions) return cachedSourceVersions;
+	const defaults = buildDefaultVersions();
+	if (versionFetchPromise) return versionFetchPromise;
+	versionFetchPromise = fetch(resolveApiUrl("/api/app-version"), {
+		cache: "no-store",
+		signal: AbortSignal.timeout(4e3)
+	}).then(async (res) => {
+		if (!res.ok) return defaults;
+		const data = await res.json();
+		const base = normalizeVersion(data.version, defaults.pwa);
+		const resolved = {
+			pwa: normalizeVersion(data.platforms?.pwa, base),
+			android: normalizeVersion(data.platforms?.android, base),
+			windows: normalizeVersion(data.platforms?.windows, base),
+			mac: normalizeVersion(data.platforms?.mac, base)
+		};
+		cachedSourceVersions = resolved;
+		return resolved;
+	}).catch(() => defaults);
+	return versionFetchPromise;
 }
 async function resolveLatestReleaseAssets() {
 	if (cachedReleaseAssets) return cachedReleaseAssets;
@@ -53228,15 +53268,20 @@ async function resolveLatestReleaseAssets() {
 	return releaseFetchPromise;
 }
 /**
-* Unified multi-platform app download suite (Android APK, PWA, Windows, Mac)
-* with all technical repository configuration hidden from end users.
+* Redesigned multi-platform app download suite ordered with PWA at the very top,
+* followed by Android OS APK, Windows, and Mac, each displaying the live version
+* automatically read from the application source code.
 */
 var AppDownloadSuite = ({ lang }) => {
 	const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 	const [showPwaGuide, setShowPwaGuide] = (0, import_react.useState)(false);
+	const [versions, setVersions] = (0, import_react.useState)(() => buildDefaultVersions());
 	const [assets, setAssets] = (0, import_react.useState)(() => buildDefaultReleaseAssets(resolveReleaseRepo()));
 	(0, import_react.useEffect)(() => {
 		let active = true;
+		resolveSourceCodeVersions().then((resolved) => {
+			if (active) setVersions(resolved);
+		});
 		resolveLatestReleaseAssets().then((resolved) => {
 			if (active) setAssets(resolved);
 		});
@@ -53249,98 +53294,95 @@ var AppDownloadSuite = ({ lang }) => {
 		if (isInstallable) install();
 		else setShowPwaGuide(true);
 	};
+	const nativePlatforms = [
+		{
+			id: "android",
+			href: assets.androidApk,
+			label: "Android OS APK",
+			subtitle: lang === "km" ? "ទូរស័ព្ទ និងថេប្លេត (.apk)" : "Phone & Tablet (.apk)",
+			version: versions.android,
+			icon: Smartphone
+		},
+		{
+			id: "windows",
+			href: assets.windowsExe,
+			label: "Windows",
+			subtitle: lang === "km" ? "កុំព្យូទ័រ Windows (.exe)" : "Desktop Installer (.exe)",
+			version: versions.windows,
+			icon: Monitor
+		},
+		{
+			id: "mac",
+			href: assets.macDmg,
+			label: "Mac",
+			subtitle: lang === "km" ? "កុំព្យូទ័រ macOS (.dmg)" : "macOS Installer (.dmg)",
+			version: versions.mac,
+			icon: Laptop
+		}
+	];
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1",
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
-				href: assets.androidApk,
-				target: "_blank",
-				rel: "noopener noreferrer",
-				className: "group flex items-center justify-between gap-3 min-h-[54px] px-3.5 py-2.5 rounded-xl bg-[#FF0000] hover:bg-[#CC0000] text-white transition-colors cursor-pointer",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-					className: "flex items-center gap-3 min-w-0",
+		className: "space-y-3 pt-1",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+			type: "button",
+			onClick: handlePwaClick,
+			disabled: isInstalled,
+			className: `group w-full flex items-center justify-between gap-3 min-h-[60px] px-4 py-3 rounded-xl transition-colors text-left ${isInstalled ? "border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 cursor-default" : "bg-[#FF0000] hover:bg-[#CC0000] text-white shadow-sm cursor-pointer"}`,
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+				className: "flex items-center gap-3 min-w-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: `w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${isInstalled ? "bg-emerald-500/20 text-emerald-600 dark:text-emerald-300" : "bg-white/15 text-white"}`,
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Globe, { className: "w-4 h-4" })
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+					className: "min-w-0",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0",
-						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smartphone, { className: "w-4 h-4" })
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-						className: "min-w-0 text-left",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "block text-xs sm:text-sm font-semibold leading-tight truncate",
-							children: "Android OS APK"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "block text-[11px] text-white/80 leading-tight mt-0.5 truncate",
-							children: lang === "km" ? "ទូរស័ព្ទ និងថេប្លេត" : "Phone & Tablet (.apk)"
-						})]
+						className: "block text-sm font-semibold leading-tight truncate",
+						children: lang === "km" ? "កម្មវិធីវេប (PWA)" : "Web App (PWA)"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: `block text-[11px] leading-tight mt-0.5 truncate ${isInstalled ? "text-emerald-700/80 dark:text-emerald-300/80" : "text-white/85"}`,
+						children: isInstalled ? lang === "km" ? "បានដំឡើងរួចហើយ" : "Installed on this device" : lang === "km" ? "ដំឡើងភ្លាមៗ • iOS, Android & កុំព្យូទ័រ" : "Instant install • iOS, Android & Browser"
 					})]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0 opacity-90 group-hover:translate-y-0.5 transition-transform" })]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-				type: "button",
-				onClick: handlePwaClick,
-				disabled: isInstalled,
-				className: `group flex items-center justify-between gap-3 min-h-[54px] px-3.5 py-2.5 rounded-xl border transition-colors text-left ${isInstalled ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 cursor-default" : "border-[#DCDCDC] dark:border-[#333333] bg-white dark:bg-[#222222] hover:bg-[#EAEAEA] dark:hover:bg-[#2D2D2D] text-[#0F0F0F] dark:text-[#F1F1F1] cursor-pointer"}`,
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+				className: "flex items-center gap-2.5 shrink-0",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-					className: "flex items-center gap-3 min-w-0",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: `w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${isInstalled ? "bg-emerald-500/20 text-emerald-600 dark:text-emerald-300" : "bg-[#F2F2F2] dark:bg-[#303030] text-[#0F0F0F] dark:text-[#F1F1F1]"}`,
-						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Globe, { className: "w-4 h-4" })
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-						className: "min-w-0",
+					className: `px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums font-semibold ${isInstalled ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-black/20 text-white"}`,
+					children: ["v", versions.pwa]
+				}), isInstalled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0 opacity-95 group-hover:translate-y-0.5 transition-transform" })]
+			})]
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+			className: "divide-y divide-[#E5E5E5] dark:divide-[#2D2D2D] rounded-xl border border-[#DCDCDC] dark:border-[#303030] bg-white dark:bg-[#222222] overflow-hidden",
+			children: nativePlatforms.map((platform) => {
+				const Icon = platform.icon;
+				return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+					href: platform.href,
+					target: "_blank",
+					rel: "noopener noreferrer",
+					className: "group flex items-center justify-between gap-3 min-h-[56px] px-4 py-2.5 hover:bg-[#F5F5F5] dark:hover:bg-[#2B2B2B] text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "flex items-center gap-3 min-w-0",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "block text-xs sm:text-sm font-semibold leading-tight truncate",
-							children: lang === "km" ? "កម្មវិធីវេប (PWA)" : "Web App (PWA)"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "block text-[11px] text-[#606060] dark:text-[#AAAAAA] leading-tight mt-0.5 truncate",
-							children: isInstalled ? lang === "km" ? "បានដំឡើងរួចហើយ" : "Installed" : lang === "km" ? "iOS, Android & កុំព្យូទ័រ" : "iOS, Android & Browser"
+							className: "w-9 h-9 rounded-lg bg-[#F2F2F2] dark:bg-[#303030] text-[#0F0F0F] dark:text-[#F1F1F1] flex items-center justify-center shrink-0",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { className: "w-4 h-4" })
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "min-w-0 text-left",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "block text-sm font-semibold leading-tight truncate",
+								children: platform.label
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "block text-[11px] text-[#606060] dark:text-[#AAAAAA] leading-tight mt-0.5 truncate",
+								children: platform.subtitle
+							})]
 						})]
-					})]
-				}), isInstalled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0 text-[#606060] dark:text-[#AAAAAA] group-hover:translate-y-0.5 transition-transform" })]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
-				href: assets.windowsExe,
-				target: "_blank",
-				rel: "noopener noreferrer",
-				className: "group flex items-center justify-between gap-3 min-h-[54px] px-3.5 py-2.5 rounded-xl border border-[#DCDCDC] dark:border-[#333333] bg-white dark:bg-[#222222] hover:bg-[#EAEAEA] dark:hover:bg-[#2D2D2D] text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-					className: "flex items-center gap-3 min-w-0",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "w-8 h-8 rounded-lg bg-[#F2F2F2] dark:bg-[#303030] flex items-center justify-center shrink-0",
-						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Monitor, { className: "w-4 h-4" })
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-						className: "min-w-0 text-left",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "block text-xs sm:text-sm font-semibold leading-tight truncate",
-							children: "Windows"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "block text-[11px] text-[#606060] dark:text-[#AAAAAA] leading-tight mt-0.5 truncate",
-							children: lang === "km" ? "កុំព្យូទ័រ Windows (.exe)" : "Desktop Installer (.exe)"
-						})]
+						className: "flex items-center gap-2.5 shrink-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "px-2 py-0.5 rounded-md bg-[#F2F2F2] dark:bg-[#303030] text-[11px] font-mono tabular-nums font-semibold text-[#404040] dark:text-[#D4D4D4]",
+							children: ["v", platform.version]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0 text-[#606060] dark:text-[#AAAAAA] group-hover:text-[#FF0000] group-hover:translate-y-0.5 transition-all" })]
 					})]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0 text-[#606060] dark:text-[#AAAAAA] group-hover:translate-y-0.5 transition-transform" })]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
-				href: assets.macDmg,
-				target: "_blank",
-				rel: "noopener noreferrer",
-				className: "group flex items-center justify-between gap-3 min-h-[54px] px-3.5 py-2.5 rounded-xl border border-[#DCDCDC] dark:border-[#333333] bg-white dark:bg-[#222222] hover:bg-[#EAEAEA] dark:hover:bg-[#2D2D2D] text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-					className: "flex items-center gap-3 min-w-0",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "w-8 h-8 rounded-lg bg-[#F2F2F2] dark:bg-[#303030] flex items-center justify-center shrink-0",
-						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Laptop, { className: "w-4 h-4" })
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-						className: "min-w-0 text-left",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "block text-xs sm:text-sm font-semibold leading-tight truncate",
-							children: "Mac"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "block text-[11px] text-[#606060] dark:text-[#AAAAAA] leading-tight mt-0.5 truncate",
-							children: lang === "km" ? "កុំព្យូទ័រ macOS (.dmg)" : "macOS Installer (.dmg)"
-						})]
-					})]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 shrink-0 text-[#606060] dark:text-[#AAAAAA] group-hover:translate-y-0.5 transition-transform" })]
+				}, platform.id);
 			})
-		]
+		})]
 	}), showPwaGuide && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 		role: "dialog",
 		"aria-modal": "true",
@@ -53352,7 +53394,7 @@ var AppDownloadSuite = ({ lang }) => {
 					className: "flex items-center justify-between gap-4",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
 						className: "text-base font-semibold text-[#0F0F0F] dark:text-[#F1F1F1]",
-						children: lang === "km" ? "ដំឡើង CamTube ជាកម្មវិធីវេប (PWA)" : "Install CamTube Web App (PWA)"
+						children: lang === "km" ? `ដំឡើង CamTube ជាកម្មវិធីវេប (PWA) v${versions.pwa}` : `Install CamTube Web App (PWA) v${versions.pwa}`
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 						type: "button",
 						onClick: () => setShowPwaGuide(false),
@@ -53698,7 +53740,7 @@ var LibraryView = ({ lang, darkMode, autoPlay, backgroundPlay, watchHistory, wat
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 							className: "text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA] leading-relaxed",
-							children: lang === "km" ? "ទាញយក និងដំឡើង CamTube លើគ្រប់ឧបករណ៍របស់អ្នក — Android APK, កម្មវិធីវេប (PWA), Windows និង Mac។" : "Download and install CamTube on all your devices — Android APK, PWA, Windows, and Mac."
+							children: lang === "km" ? "ទាញយក និងដំឡើង CamTube លើគ្រប់ឧបករណ៍របស់អ្នក — កម្មវិធីវេប (PWA), Android OS APK, Windows និង Mac។" : "Download and install CamTube on all your devices — Web App (PWA), Android OS APK, Windows, and Mac."
 						})]
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AppDownloadSuite, { lang })]
 				})]

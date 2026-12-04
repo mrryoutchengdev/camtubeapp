@@ -449,8 +449,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
             <p className="text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA] leading-relaxed">
               {lang === 'km'
-                ? 'ទាញយក និងដំឡើង CamTube លើគ្រប់ឧបករណ៍របស់អ្នក — Android APK, កម្មវិធីវេប (PWA), Windows និង Mac។'
-                : 'Download and install CamTube on all your devices — Android APK, PWA, Windows, and Mac.'}
+                ? 'ទាញយក និងដំឡើង CamTube លើគ្រប់ឧបករណ៍របស់អ្នក — កម្មវិធីវេប (PWA), Android OS APK, Windows និង Mac។'
+                : 'Download and install CamTube on all your devices — Web App (PWA), Android OS APK, Windows, and Mac.'}
             </p>
           </div>
 

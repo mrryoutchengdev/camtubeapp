@@ -455,6 +455,46 @@ export function createApiApp(): express.Express {
     });
   });
 
+  // Live source-code version endpoint (reads package.json & android/app/build.gradle directly)
+  app.get('/api/app-version', (_req, res) => {
+    setNoCacheHeaders(res);
+    let pkgVersion = '1.0.2';
+    try {
+      const pkgRaw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8');
+      const parsed = JSON.parse(pkgRaw) as { version?: unknown };
+      if (typeof parsed.version === 'string' && parsed.version.trim()) {
+        pkgVersion = parsed.version.trim();
+      }
+    } catch {
+      // Keep fallback if package.json cannot be read
+    }
+
+    let androidVersion = pkgVersion;
+    try {
+      const gradleRaw = fs.readFileSync(
+        path.resolve(__dirname, 'android', 'app', 'build.gradle'),
+        'utf8'
+      );
+      const match = gradleRaw.match(/versionName\s+["']([^"']+)["']/);
+      if (match?.[1]?.trim()) {
+        androidVersion = match[1].trim();
+      }
+    } catch {
+      // Fallback to package.json version if android/app/build.gradle is absent
+    }
+
+    res.json({
+      ok: true,
+      version: pkgVersion,
+      platforms: {
+        pwa: pkgVersion,
+        android: androidVersion,
+        windows: pkgVersion,
+        mac: pkgVersion,
+      },
+    });
+  });
+
   // Dynamic JSON Feed Keywords endpoints (sync & automatic search keyword collection)
   app.get('/api/feed-keywords', (_req, res) => {
     setNoCacheHeaders(res);
