@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { YouTubeApiKeySummary } from '../types.ts';
+import type { GeminiApiKeySummary, YouTubeApiKeySummary } from '../types.ts';
 import { apiKeyManager } from './apiKeyManager.ts';
 import { ytCache } from './cache.ts';
 import {
@@ -9,6 +9,7 @@ import {
   removeFeedKeyword,
   replaceFeedKeywords,
 } from './feedKeywords.ts';
+import { geminiKeyManager, type GeminiAllKeysExhaustedContext } from './geminiKeyManager.ts';
 
 interface TelegramUser {
   id: number;
@@ -47,7 +48,11 @@ type InlineKeyboardButton = {
 };
 
 type AdminDialogState = {
-  mode: 'awaiting_add_key' | 'awaiting_add_keyword' | 'awaiting_replace_keywords';
+  mode:
+    | 'awaiting_add_key'
+    | 'awaiting_add_gemini_key'
+    | 'awaiting_add_keyword'
+    | 'awaiting_replace_keywords';
   expiresAt: number;
 };
 
@@ -109,13 +114,21 @@ function parseKeywordsInput(rawInput: string): string[] {
 function buildMainMenuKeyboard(): { inline_keyboard: InlineKeyboardButton[][] } {
   return {
     inline_keyboard: [
-      [{ text: '➕ បន្ថែម API Key (Add Key)', callback_data: 'menu:add_key' }],
+      [{ text: '➕ បន្ថែម YouTube Key', callback_data: 'menu:add_key' }],
       [
-        { text: '📋 បញ្ជី API Keys', callback_data: 'menu:list_keys' },
-        { text: '🗑 លុប API Key', callback_data: 'menu:delete_menu' },
+        { text: '📋 YouTube Keys', callback_data: 'menu:list_keys' },
+        { text: '🗑 លុប YouTube Key', callback_data: 'menu:delete_menu' },
       ],
       [
-        { text: '🏷 មើល Feed Keywords (JSON)', callback_data: 'menu:list_keywords' },
+        { text: '🤖 Gemini AI Keys', callback_data: 'menu:list_gemini_keys' },
+        { text: '➕ បន្ថែម Gemini Key', callback_data: 'menu:add_gemini_key' },
+      ],
+      [
+        { text: '🔄 Reset Gemini Quota', callback_data: 'menu:reset_gemini_keys' },
+        { text: '🗑 លុប Gemini Key', callback_data: 'menu:delete_gemini_menu' },
+      ],
+      [
+        { text: '🏷 Feed Keywords (JSON)', callback_data: 'menu:list_keywords' },
         { text: '➕ បន្ថែម Keyword', callback_data: 'menu:add_keyword' },
       ],
       [
@@ -123,7 +136,7 @@ function buildMainMenuKeyboard(): { inline_keyboard: InlineKeyboardButton[][] } 
         { text: '🗑 លុប Keyword', callback_data: 'menu:delete_keyword_menu' },
       ],
       [
-        { text: '🔄 Reset Quota Keys', callback_data: 'menu:reset_keys' },
+        { text: '🔄 Reset YouTube Keys', callback_data: 'menu:reset_keys' },
         { text: '📊 ស្ថានភាព (Status)', callback_data: 'menu:status' },
       ],
     ],
@@ -138,6 +151,7 @@ class CamTubeTelegramBot {
   private pollingTimer: ReturnType<typeof setTimeout> | null = null;
   private adminStates = new Map<string, AdminDialogState>();
   private unsubAlert: (() => void) | null = null;
+  private unsubGeminiAlert: (() => void) | null = null;
 
   constructor() {
     this.token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
@@ -230,22 +244,21 @@ class CamTubeTelegramBot {
 
   private buildStartText(): string {
     const stats = apiKeyManager.getPoolStats();
+    const geminiStats = geminiKeyManager.getPoolStats();
     const keywords = getFeedKeywords();
     return [
       '<b>🎬 CamTube Admin Bot (@CamTubeAppBot)</b>',
-      'ប្រព័ន្ធគ្រប់គ្រង YouTube Data API v3 Keys & Dynamic Feed Keywords',
+      'ប្រព័ន្ធគ្រប់គ្រង YouTube Keys, Gemini AI Voice Keys & Feed Keywords',
       '',
-      `• Keys សរុប (Total): <b>${stats.total}</b> (🟢 ${stats.active} | 🟠 ${stats.quotaExceeded} | 🔴 ${stats.error})`,
+      `• 📺 YouTube Keys: <b>${stats.total}</b> (🟢 ${stats.active} | 🟠 ${stats.quotaExceeded} | 🔴 ${stats.error})`,
+      `• 🤖 Gemini AI Keys: <b>${geminiStats.total}</b> (🟢 ${geminiStats.active} | 🟠 ${geminiStats.quotaExceeded} | 🔴 ${geminiStats.error}) • ថ្ងៃនេះ: <b>${geminiStats.totalDailyRequests}</b> reqs`,
       `• 🏷 Feed Keywords (JSON): <b>${keywords.length}</b>`,
       '',
       '<b>Commands រហ័ស:</b>',
-      '<code>/addkey AIza... Label</code> — បន្ថែម API Key',
-      '<code>/keys</code> — មើលបញ្ជី API Keys',
-      '<code>/deletekey ID</code> — លុប API Key',
-      '<code>/keywords</code> — មើល feed_keywords.json',
-      '<code>/addkeyword Khmer music, Lofi</code> — បន្ថែម Keywords',
-      '<code>/setkeywords ["Key 1", "Key 2"]</code> — កែ JSON Keywords ទាំងអស់',
-      '<code>/delkeyword 1</code> — លុប Keyword តាមលេខរៀង',
+      '<code>/keys</code> | <code>/addkey</code> | <code>/resetkeys</code> — គ្រប់គ្រង YouTube Keys',
+      '<code>/geminikeys</code> | <code>/addgeminikey</code> | <code>/resetgemini</code> — គ្រប់គ្រង Gemini AI Keys',
+      '<code>/keywords</code> | <code>/addkeyword</code> | <code>/setkeywords</code> — Feed Keywords',
+      '<code>/status</code> — ស្ថានភាពប្រព័ន្ធទាំងមូល',
     ].join('\n');
   }
 
@@ -318,23 +331,126 @@ class CamTubeTelegramBot {
     return { inline_keyboard: rows };
   }
 
+  private buildGeminiKeysListText(): string {
+    const keys: GeminiApiKeySummary[] = geminiKeyManager.listApiKeys();
+    const stats = geminiKeyManager.getPoolStats();
+    if (keys.length === 0) {
+      return [
+        '<b>🤖 បញ្ជី Gemini AI API Keys</b>',
+        '',
+        'មិនទាន់មាន Gemini API Key ទេ (Env ឬ SQLite Fallback)។',
+        'ចុច <b>➕ បន្ថែម Gemini Key</b> ឬកំណត់ <code>GEMINI_API_KEY</code> ក្នុង Environment Variables។',
+      ].join('\n');
+    }
+
+    const lines: string[] = [
+      `<b>🤖 បញ្ជី Gemini AI API Keys (${keys.length})</b>`,
+      `កាលបរិច្ឆេទប្រើប្រាស់: <b>${escapeHtml(stats.usageDate)}</b> | សរុបថ្ងៃនេះ: <b>${stats.totalDailyRequests}</b> reqs`,
+      '',
+    ];
+
+    keys.forEach((k, idx) => {
+      const sourceTag =
+        k.source === 'env_primary'
+          ? 'Priority #1 Env'
+          : k.source === 'env_fallback'
+            ? 'Priority #2 Env'
+            : 'Priority #3 DB';
+      lines.push(
+        `${idx + 1}. <code>${escapeHtml(k.maskedKey)}</code> — <b>${escapeHtml(k.label || sourceTag)}</b>\n` +
+          `   ${formatKeyStatusBadge(k.status)} | Daily: <b>${k.dailyRequestCount}</b> | Total: <b>${k.requestCount}</b> | Err: <b>${k.errorCount}</b>\n` +
+          `   Source: <i>${sourceTag}</i> | ID: <code>${escapeHtml(k.id)}</code>` +
+          (k.lastErrorMessage
+            ? `\n   ⚠️ <i>${escapeHtml(k.lastErrorMessage.slice(0, 90))}</i>`
+            : '')
+      );
+    });
+
+    return lines.join('\n');
+  }
+
+  private buildDeleteGeminiKeyMenuKeyboard(): { inline_keyboard: InlineKeyboardButton[][] } {
+    const dbKeys = geminiKeyManager.listApiKeys().filter((k) => k.source === 'db_fallback');
+    const rows: InlineKeyboardButton[][] = dbKeys.map((k, idx) => [
+      {
+        text: `🗑 #${idx + 1} ${k.maskedKey}${k.label ? ` (${k.label})` : ''} [${k.status}]`,
+        callback_data: `delg:${k.id}`,
+      },
+    ]);
+    rows.push([{ text: '⬅️ ត្រឡប់ទៅម៉ឺនុយដើម (Back)', callback_data: 'menu:home' }]);
+    return { inline_keyboard: rows };
+  }
+
   private buildStatusText(): string {
     const stats = apiKeyManager.getPoolStats();
+    const geminiStats = geminiKeyManager.getPoolStats();
     const cache = ytCache.getStats();
     const kwCount = getFeedKeywords().length;
     return [
       '<b>📊 ស្ថានភាពប្រព័ន្ធ CamTube API Pool</b>',
       '',
-      `• Keys សរុប: <b>${stats.total}</b>`,
-      `• 🟢 Active: <b>${stats.active}</b>`,
-      `• 🟠 Quota Exceeded: <b>${stats.quotaExceeded}</b>`,
-      `• 🔴 Error: <b>${stats.error}</b>`,
+      '<b>📺 YouTube Data API Pool:</b>',
+      `• Keys សរុប: <b>${stats.total}</b> (🟢 ${stats.active} | 🟠 ${stats.quotaExceeded} | 🔴 ${stats.error})`,
       `• Round-Robin Cursor: <b>#${stats.roundRobinCursor}</b>`,
-      `• 🏷 Feed Keywords: <b>${kwCount}</b>`,
       '',
+      '<b>🤖 Gemini AI Voice Pool:</b>',
+      `• Keys សរុប: <b>${geminiStats.total}</b> (🟢 ${geminiStats.active} | 🟠 ${geminiStats.quotaExceeded} | 🔴 ${geminiStats.error})`,
+      `• ការប្រើប្រាស់ថ្ងៃនេះ (${escapeHtml(geminiStats.usageDate)}): <b>${geminiStats.totalDailyRequests}</b> requests`,
+      `• Active Source: <code>${escapeHtml(geminiStats.activeSource)}</code>`,
+      '',
+      `• 🏷 Feed Keywords: <b>${kwCount}</b>`,
       `• SQLite Cache Hit Rate: <b>${cache.hitRatePercent}%</b> (${cache.hits} hits / ${cache.misses} misses)`,
       `• Active Cached Queries: <b>${cache.activeKeys}</b>`,
     ].join('\n');
+  }
+
+  private async handleAddGeminiKeySubmission(
+    chatId: number,
+    messageId: number,
+    rawInput: string
+  ): Promise<void> {
+    const cleaned = rawInput.trim();
+    let rawKey = '';
+    let label = '';
+
+    if (cleaned.includes('|')) {
+      const [kPart, ...rest] = cleaned.split('|');
+      rawKey = kPart.trim();
+      label = rest.join('|').trim();
+    } else {
+      const parts = cleaned.split(/\s+/);
+      rawKey = parts[0] || '';
+      label = parts.slice(1).join(' ').trim();
+    }
+
+    await this.tryDeleteMessage(chatId, messageId);
+
+    const result = geminiKeyManager.addFallbackApiKey(rawKey, label);
+    if (!result.added || !result.key) {
+      await this.sendMessage(
+        chatId,
+        `❌ <b>មិនអាចបន្ថែម Gemini API Key បានទេ</b>\n${escapeHtml(result.error || 'Invalid key format.')}`,
+        buildMainMenuKeyboard()
+      );
+      return;
+    }
+
+    const stats = geminiKeyManager.getPoolStats();
+    await this.sendMessage(
+      chatId,
+      [
+        '✅ <b>បានបន្ថែម Gemini AI Fallback Key ដោយជោគជ័យ!</b>',
+        `• Key: <code>${escapeHtml(result.key.maskedKey)}</code>`,
+        result.key.label ? `• ឈ្មោះ (Label): <b>${escapeHtml(result.key.label)}</b>` : '',
+        `• ស្ថានភាព: ${formatKeyStatusBadge(result.key.status)}`,
+        `• Gemini Keys Active: <b>${stats.active}/${stats.total}</b>`,
+        '',
+        '<i>🔒 Key ត្រូវបាន Encrypt (AES-256-GCM) រក្សាទុកក្នុង SQLite ហើយសារដើមត្រូវបានលុប។</i>',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      buildMainMenuKeyboard()
+    );
   }
 
   private async handleAddKeySubmission(
@@ -583,11 +699,84 @@ class CamTubeTelegramBot {
         return;
       }
 
+      if (data === 'menu:list_gemini_keys') {
+        this.adminStates.delete(adminKey);
+        await this.sendMessage(chatId, this.buildGeminiKeysListText(), buildMainMenuKeyboard());
+        return;
+      }
+
+      if (data === 'menu:add_gemini_key') {
+        this.adminStates.set(adminKey, {
+          mode: 'awaiting_add_gemini_key',
+          expiresAt: Date.now() + DIALOG_TTL_MS,
+        });
+        await this.sendMessage(
+          chatId,
+          [
+            '<b>➕ បន្ថែម Gemini AI Fallback Key ថ្មី</b>',
+            '',
+            'សូមផ្ញើ Gemini API Key របស់អ្នកឥឡូវនេះ៖',
+            '• ឧទាហរណ៍: <code>AIzaSyExampleKey... | Voice Backup 1</code>',
+            '',
+            '<i>ផ្ញើ <code>/cancel</code> ដើម្បីបោះបង់។</i>',
+          ].join('\n')
+        );
+        return;
+      }
+
+      if (data === 'menu:delete_gemini_menu') {
+        this.adminStates.delete(adminKey);
+        const dbKeys = geminiKeyManager.listApiKeys().filter((k) => k.source === 'db_fallback');
+        if (dbKeys.length === 0) {
+          await this.sendMessage(
+            chatId,
+            'មិនមាន Gemini Fallback Key ក្នុង Database សម្រាប់លុបទេ (Keys ពី Environment Variables ត្រូវកែក្នុង Server Env)។',
+            buildMainMenuKeyboard()
+          );
+          return;
+        }
+        await this.sendMessage(
+          chatId,
+          '<b>🗑 ជ្រើសរើស Gemini Fallback Key ដែលអ្នកចង់លុប៖</b>',
+          this.buildDeleteGeminiKeyMenuKeyboard()
+        );
+        return;
+      }
+
+      if (data.startsWith('delg:')) {
+        const targetId = data.slice(5);
+        const res = geminiKeyManager.deleteFallbackApiKey(targetId);
+        if (res.deleted && res.maskedKey) {
+          await this.sendMessage(
+            chatId,
+            `🗑 បានលុប Gemini Key <code>${escapeHtml(res.maskedKey)}</code> ដោយជោគជ័យ។`,
+            buildMainMenuKeyboard()
+          );
+        } else {
+          await this.sendMessage(
+            chatId,
+            '⚠️ រកមិនឃើញ Gemini Fallback Key នោះទេ។',
+            buildMainMenuKeyboard()
+          );
+        }
+        return;
+      }
+
+      if (data === 'menu:reset_gemini_keys') {
+        const count = geminiKeyManager.resetAllKeys({ resetDailyUsage: true });
+        await this.sendMessage(
+          chatId,
+          `🔄 បាន Reset ស្ថានភាព និងចំនួនប្រើប្រាស់ប្រចាំថ្ងៃរបស់ Gemini AI Keys ចំនួន <b>${count}</b> ត្រឡប់ទៅ 🟢 <b>Active (0 reqs)</b> វិញដោយជោគជ័យ។`,
+          buildMainMenuKeyboard()
+        );
+        return;
+      }
+
       if (data === 'menu:reset_keys') {
         const count = apiKeyManager.resetAllKeys();
         await this.sendMessage(
           chatId,
-          `🔄 បានកំណត់ស្ថានភាព API Keys ចំនួន <b>${count}</b> ត្រឡប់ទៅ 🟢 <b>Active</b> វិញដោយជោគជ័យ។`,
+          `🔄 បានកំណត់ស្ថានភាព YouTube API Keys ចំនួន <b>${count}</b> ត្រឡប់ទៅ 🟢 <b>Active</b> វិញដោយជោគជ័យ។`,
           buildMainMenuKeyboard()
         );
         return;
@@ -768,12 +957,79 @@ class CamTubeTelegramBot {
         return;
       }
 
+      if (text === '/geminikeys') {
+        this.adminStates.delete(adminKey);
+        await this.sendMessage(chatId, this.buildGeminiKeysListText(), buildMainMenuKeyboard());
+        return;
+      }
+
+      if (text === '/resetgemini') {
+        this.adminStates.delete(adminKey);
+        const count = geminiKeyManager.resetAllKeys({ resetDailyUsage: true });
+        await this.sendMessage(
+          chatId,
+          `🔄 បាន Reset Gemini AI Keys ចំនួន <b>${count}</b> ត្រឡប់ទៅ 🟢 <b>Active</b> និងកំណត់ Daily Usage ទៅ 0 វិញ។`,
+          buildMainMenuKeyboard()
+        );
+        return;
+      }
+
+      if (text.startsWith('/addgeminikey')) {
+        this.adminStates.delete(adminKey);
+        const arg = text.replace(/^\/addgeminikey(@\w+)?\s*/i, '').trim();
+        if (!arg) {
+          this.adminStates.set(adminKey, {
+            mode: 'awaiting_add_gemini_key',
+            expiresAt: Date.now() + DIALOG_TTL_MS,
+          });
+          await this.sendMessage(
+            chatId,
+            'សូមផ្ញើ Gemini AI API Key របស់អ្នកឥឡូវនេះ (ឧ. <code>AIzaSy... | Voice Key 2</code>)៖'
+          );
+          return;
+        }
+        await this.handleAddGeminiKeySubmission(chatId, msg.message_id, arg);
+        return;
+      }
+
+      if (text.startsWith('/delgeminikey')) {
+        this.adminStates.delete(adminKey);
+        const target = text.replace(/^\/delgeminikey(@\w+)?\s*/i, '').trim();
+        if (!target) {
+          await this.sendMessage(
+            chatId,
+            '<b>🗑 ជ្រើសរើស Gemini Fallback Key ដែលអ្នកចង់លុប៖</b>',
+            this.buildDeleteGeminiKeyMenuKeyboard()
+          );
+          return;
+        }
+        const res = geminiKeyManager.deleteFallbackApiKey(target);
+        if (res.deleted && res.maskedKey) {
+          await this.sendMessage(
+            chatId,
+            `🗑 បានលុប Gemini Key <code>${escapeHtml(res.maskedKey)}</code> ដោយជោគជ័យ។`,
+            buildMainMenuKeyboard()
+          );
+        } else {
+          await this.sendMessage(
+            chatId,
+            '⚠️ រកមិនឃើញ Gemini Fallback Key នោះទេ។ ប្រើ /geminikeys ដើម្បីពិនិត្យ ID។',
+            buildMainMenuKeyboard()
+          );
+        }
+        return;
+      }
+
       // Check guided dialog state
       const activeState = this.adminStates.get(adminKey);
       if (activeState && activeState.expiresAt > Date.now()) {
         this.adminStates.delete(adminKey);
         if (activeState.mode === 'awaiting_add_key') {
           await this.handleAddKeySubmission(chatId, msg.message_id, text);
+          return;
+        }
+        if (activeState.mode === 'awaiting_add_gemini_key') {
+          await this.handleAddGeminiKeySubmission(chatId, msg.message_id, text);
           return;
         }
         if (activeState.mode === 'awaiting_add_keyword') {
@@ -877,10 +1133,48 @@ class CamTubeTelegramBot {
     }
   }
 
+  async sendGeminiKeysExhaustedAlert(context: GeminiAllKeysExhaustedContext): Promise<void> {
+    if (!this.isConfigured()) return;
+
+    const alertText = [
+      '🚨 <b>[ALERT] Gemini AI Voice Keys អស់ Quota ទាំងអស់ហើយ!</b>',
+      '',
+      `• Keys សរុប: <b>${context.totalKeys}</b>`,
+      `• 🟠 Quota Exceeded: <b>${context.quotaExceededCount}</b>`,
+      `• 🔴 Error: <b>${context.errorCount}</b>`,
+      context.lastErrorCode
+        ? `• Error ចុងក្រោយ: <b>HTTP ${context.lastErrorCode}</b> — <i>${escapeHtml(
+            (context.lastErrorMessage || '').slice(0, 140)
+          )}</i>`
+        : '',
+      '',
+      'សូមបន្ថែម Gemini API Key បន្ថែម ឬចុច Reset Gemini Quota ខាងក្រោម៖',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    for (const adminId of this.adminIds) {
+      await this.sendMessage(adminId, alertText, {
+        inline_keyboard: [
+          [{ text: '➕ បន្ថែម Gemini Key ថ្មី', callback_data: 'menu:add_gemini_key' }],
+          [
+            { text: '🤖 មើល Gemini Keys', callback_data: 'menu:list_gemini_keys' },
+            { text: '🔄 Reset Gemini Quota', callback_data: 'menu:reset_gemini_keys' },
+          ],
+        ],
+      });
+    }
+  }
+
   start(): void {
     if (!this.unsubAlert) {
       this.unsubAlert = apiKeyManager.onAllKeysExhausted((ctx) =>
         this.sendAllKeysExhaustedAlert(ctx)
+      );
+    }
+    if (!this.unsubGeminiAlert) {
+      this.unsubGeminiAlert = geminiKeyManager.onAllKeysExhausted((ctx) =>
+        this.sendGeminiKeysExhaustedAlert(ctx)
       );
     }
 

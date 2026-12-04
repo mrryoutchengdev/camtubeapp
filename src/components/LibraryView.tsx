@@ -10,6 +10,7 @@ import {
   PlayCircle,
   Settings,
   Smartphone,
+  Sparkles,
   Sun,
   ThumbsUp,
   Trash2,
@@ -50,6 +51,7 @@ interface LibraryViewProps {
   onToggleBackgroundPlay: () => void;
   onToggleAiAssistant: () => void;
   onToggleVoiceResponse: () => void;
+  onOpenVoiceAssistantModal: () => void;
   onToggleDarkMode: () => void;
   onToggleLanguage: () => void;
 }
@@ -75,6 +77,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onToggleBackgroundPlay,
   onToggleAiAssistant,
   onToggleVoiceResponse,
+  onOpenVoiceAssistantModal,
   onToggleDarkMode,
   onToggleLanguage,
 }) => {
@@ -547,6 +550,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </span>
                 </div>
               )}
+
+              <button
+                type="button"
+                onClick={onOpenVoiceAssistantModal}
+                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#242424] hover:bg-[#EAEAEA] dark:hover:bg-[#303030] border border-[#E5E5E5] dark:border-[#343434] flex items-center justify-between gap-2 text-xs font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Sparkles className="w-4 h-4 text-[#FF0000] shrink-0" />
+                  <span className="truncate">{copy.aiVoiceTitle}</span>
+                </span>
+                <span className="text-[#FF0000] shrink-0">{copy.aiVoiceOpenBtn}</span>
+              </button>
             </div>
 
             {/* Language Toggle (Single Full-Size National Flag Badge) */}

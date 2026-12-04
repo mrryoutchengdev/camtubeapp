@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { ChannelPageView } from './components/ChannelPageView.tsx';
 import { LanguageFlagSwitch } from './components/FlagIcon.tsx';
+import { KhmerVoiceAssistantModal } from './components/KhmerVoiceAssistantModal.tsx';
 import { LibraryView } from './components/LibraryView.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { PlaylistsView } from './components/PlaylistsView.tsx';
@@ -103,6 +104,7 @@ const LEGACY_THEME_STORAGE_KEY = 'khmtube_theme';
 
 export default function App() {
   const [lang, setLang] = useState<Language>('km');
+  const [khmerVoiceModalOpen, setKhmerVoiceModalOpen] = useState<boolean>(false);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       const saved =
@@ -2578,6 +2580,12 @@ export default function App() {
                 onToggleBackgroundPlay={handleToggleBackgroundPlay}
                 onToggleAiAssistant={voiceSearch.toggleAiAssistant}
                 onToggleVoiceResponse={() => voiceSearch.toggleAudioOutput()}
+                onOpenVoiceAssistantModal={() => {
+                  if (voiceSearch.aiAssistantEnabled) {
+                    voiceSearch.stopAiAssistant();
+                  }
+                  setKhmerVoiceModalOpen(true);
+                }}
                 onToggleDarkMode={() => setDarkMode((d) => !d)}
                 onToggleLanguage={handleToggleLanguage}
               />
@@ -2585,8 +2593,26 @@ export default function App() {
         </main>
       </div>
 
+      {/* Real-time Khmer AI Voice Assistant ("ជំនួយការសំឡេង AI") Floating Launcher & Widget */}
+      <KhmerVoiceAssistantModal
+        lang={lang}
+        isOpen={khmerVoiceModalOpen}
+        showLauncher={!isFullWatchOpen && activeTab !== 'shorts'}
+        hasActiveMiniPlayer={Boolean(activeVideo && playerMinimized)}
+        onOpen={() => {
+          if (voiceSearch.aiAssistantEnabled) {
+            voiceSearch.stopAiAssistant();
+          }
+          setKhmerVoiceModalOpen(true);
+        }}
+        onClose={() => setKhmerVoiceModalOpen(false)}
+        onSearchVideos={(query) => {
+          executeSearchRef.current(query);
+        }}
+      />
+
       {/* Minimal floating status chip shown only while continuous AI Voice Assistant is enabled */}
-      {voiceSearch.aiAssistantEnabled && !isFullWatchOpen && (
+      {voiceSearch.aiAssistantEnabled && !isFullWatchOpen && !khmerVoiceModalOpen && (
         <div
           role="status"
           className="fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-40 max-w-[92vw] rounded-full bg-[#161616]/95 text-white border border-white/15 shadow-2xl px-3.5 py-2 flex items-center gap-2.5 backdrop-blur-md"

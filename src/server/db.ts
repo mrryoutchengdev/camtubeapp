@@ -214,6 +214,8 @@ sqliteDb.exec(`
     last_error_message TEXT NOT NULL DEFAULT '',
     error_count INTEGER NOT NULL DEFAULT 0,
     request_count INTEGER NOT NULL DEFAULT 0,
+    daily_request_count INTEGER NOT NULL DEFAULT 0,
+    daily_usage_date TEXT NOT NULL DEFAULT '',
     last_used_at TEXT,
     cooldown_until TEXT,
     created_at TEXT NOT NULL,
@@ -223,6 +225,20 @@ sqliteDb.exec(`
   CREATE INDEX IF NOT EXISTS idx_gemini_api_keys_status
     ON gemini_api_keys(status, created_at ASC);
 `);
+
+// Idempotent schema migration for pre-existing databases lacking daily usage tracking columns
+{
+  const cols = sqliteDb
+    .prepare('PRAGMA table_info(gemini_api_keys)')
+    .all() as unknown as Array<{ name: string }>;
+  const existingNames = new Set(cols.map((c) => String(c.name)));
+  if (!existingNames.has('daily_request_count')) {
+    sqliteDb.exec('ALTER TABLE gemini_api_keys ADD COLUMN daily_request_count INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!existingNames.has('daily_usage_date')) {
+    sqliteDb.exec("ALTER TABLE gemini_api_keys ADD COLUMN daily_usage_date TEXT NOT NULL DEFAULT ''");
+  }
+}
 
 export function getOrCreateAppSecret(secretKey: string, bytes = 32): string {
   const existing = sqliteDb

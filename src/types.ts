@@ -85,9 +85,29 @@ export interface GeminiApiKeySummary {
   lastErrorMessage: string;
   errorCount: number;
   requestCount: number;
+  dailyRequestCount: number;
+  dailyUsageDate: string;
   lastUsedAt: string | null;
   cooldownUntil: string | null;
   createdAt: string;
+}
+
+export type VoiceAssistantPhase = 'idle' | 'listening' | 'thinking' | 'speaking';
+
+export interface VoiceAssistantTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  searchQuery?: string;
+  timestamp: string;
+}
+
+export interface VoiceAssistantApiResponse {
+  ok: true;
+  replyKhmer: string;
+  searchQuery?: string;
+  keySource: GeminiApiKeySource;
+  attempts: number;
 }
 
 export interface ServerQuotaLog {

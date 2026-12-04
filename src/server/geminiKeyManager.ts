@@ -16,6 +16,8 @@ interface StoredGeminiKeyRow {
   last_error_message: string;
   error_count: number;
   request_count: number;
+  daily_request_count: number;
+  daily_usage_date: string;
   last_used_at: string | null;
   cooldown_until: string | null;
   created_at: string;
@@ -28,6 +30,8 @@ interface EnvRuntimeState {
   lastErrorMessage: string;
   errorCount: number;
   requestCount: number;
+  dailyRequestCount: number;
+  dailyUsageDate: string;
   lastUsedAt: string | null;
   cooldownUntilMs: number | null;
   createdAt: string;
@@ -76,22 +80,74 @@ export interface GeminiPoolStats {
   active: number;
   quotaExceeded: number;
   error: number;
+  totalDailyRequests: number;
+  usageDate: string;
+}
+
+export interface GeminiAllKeysExhaustedContext {
+  totalKeys: number;
+  quotaExceededCount: number;
+  errorCount: number;
+  lastErrorCode?: number;
+  lastErrorMessage?: string;
+}
+
+export interface GeminiChatMessage {
+  role: 'user' | 'model';
+  text: string;
 }
 
 export interface GeminiGenerateTextOptions {
   model?: string;
   systemInstruction?: string;
-  temperature?: number;
-  maxOutputTokens?: number;
+  history?: GeminiChatMessage[];
+  thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
   responseMimeType?: 'text/plain' | 'application/json';
   timeoutMs?: number;
 }
 
 const GEMINI_KEY_REGEX = /^AIza[0-9A-Za-z_-]{25,60}$/;
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const RATE_LIMIT_COOLDOWN_MS = 60 * 1000; // 60s cooldown on temporary 429 RPM limits
 const DAILY_QUOTA_COOLDOWN_MS = 15 * 60 * 1000; // 15m cooldown before retrying daily quota
 const AUTH_ERROR_COOLDOWN_MS = 10 * 60 * 1000; // 10m cooldown for env key auth errors
+const EXHAUSTED_ALERT_COOLDOWN_MS = 15 * 60 * 1000;
+
+function getTodayUsageDate(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Phnom_Penh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function wrapPcm16MonoToWav(pcmBuffer: Buffer, sampleRate = 24000): Buffer {
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + pcmBuffer.length, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16); // PCM chunk size
+  header.writeUInt16LE(1, 20); // PCM format
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(pcmBuffer.length, 40);
+  return Buffer.concat([header, pcmBuffer]);
+}
 
 function maskGeminiKey(rawKey: string): string {
   const clean = rawKey.trim();
@@ -198,12 +254,43 @@ export class GeminiHttpError extends Error {
 class GeminiApiKeyManager {
   private envStates = new Map<string, EnvRuntimeState>();
   private dbRoundRobinCursor = 0;
+  private exhaustedListeners = new Set<(ctx: GeminiAllKeysExhaustedContext) => void | Promise<void>>();
+  private lastExhaustedAlertAt = 0;
 
   validateKeyFormat(rawKey: string): boolean {
     return GEMINI_KEY_REGEX.test(rawKey.trim());
   }
 
+  onAllKeysExhausted(listener: (ctx: GeminiAllKeysExhaustedContext) => void | Promise<void>): () => void {
+    this.exhaustedListeners.add(listener);
+    return () => {
+      this.exhaustedListeners.delete(listener);
+    };
+  }
+
+  private emitAllKeysExhausted(lastErrorCode?: number, lastErrorMessage?: string): void {
+    const now = Date.now();
+    if (now - this.lastExhaustedAlertAt < EXHAUSTED_ALERT_COOLDOWN_MS) return;
+    this.lastExhaustedAlertAt = now;
+
+    const stats = this.getPoolStats();
+    const ctx: GeminiAllKeysExhaustedContext = {
+      totalKeys: stats.total,
+      quotaExceededCount: stats.quotaExceeded,
+      errorCount: stats.error,
+      lastErrorCode,
+      lastErrorMessage,
+    };
+
+    for (const listener of this.exhaustedListeners) {
+      Promise.resolve(listener(ctx)).catch((err) => {
+        console.error('[GeminiKeyManager] Alert listener failed:', err);
+      });
+    }
+  }
+
   private getOrCreateEnvState(keyHash: string): EnvRuntimeState {
+    const today = getTodayUsageDate();
     let state = this.envStates.get(keyHash);
     if (!state) {
       state = {
@@ -212,11 +299,19 @@ class GeminiApiKeyManager {
         lastErrorMessage: '',
         errorCount: 0,
         requestCount: 0,
+        dailyRequestCount: 0,
+        dailyUsageDate: today,
         lastUsedAt: null,
         cooldownUntilMs: null,
         createdAt: new Date().toISOString(),
       };
       this.envStates.set(keyHash, state);
+    }
+
+    // Roll over daily usage counter when the calendar day changes
+    if (state.dailyUsageDate !== today) {
+      state.dailyUsageDate = today;
+      state.dailyRequestCount = 0;
     }
 
     // Automatically recover env keys once their temporary cooldown window passes
@@ -368,10 +463,17 @@ class GeminiApiKeyManager {
 
   private markCandidateSuccess(candidate: ResolvedGeminiCandidate): void {
     const nowIso = new Date().toISOString();
+    const today = getTodayUsageDate();
     if (candidate.source === 'env_primary' || candidate.source === 'env_fallback') {
       const state = this.getOrCreateEnvState(candidate.keyHash);
       state.status = 'active';
       state.requestCount += 1;
+      if (state.dailyUsageDate !== today) {
+        state.dailyUsageDate = today;
+        state.dailyRequestCount = 1;
+      } else {
+        state.dailyRequestCount += 1;
+      }
       state.lastUsedAt = nowIso;
       state.lastErrorCode = null;
       state.lastErrorMessage = '';
@@ -383,6 +485,8 @@ class GeminiApiKeyManager {
       .prepare(
         `UPDATE gemini_api_keys
          SET request_count = request_count + 1,
+             daily_request_count = CASE WHEN daily_usage_date = ? THEN daily_request_count + 1 ELSE 1 END,
+             daily_usage_date = ?,
              last_used_at = ?,
              last_error_code = NULL,
              last_error_message = '',
@@ -390,7 +494,7 @@ class GeminiApiKeyManager {
              updated_at = ?
          WHERE id = ?`
       )
-      .run(nowIso, nowIso, candidate.id);
+      .run(today, today, nowIso, nowIso, candidate.id);
   }
 
   private markDbKeyFailure(
@@ -488,6 +592,7 @@ class GeminiApiKeyManager {
 
     const encrypted = encryptToken(trimmed);
     const nowIso = new Date().toISOString();
+    const today = getTodayUsageDate();
     const id = crypto.randomUUID().slice(0, 8);
     const cleanLabel = label.trim().slice(0, 60) || `Gemini Fallback ${id.slice(0, 4)}`;
     const maskedKey = maskGeminiKey(trimmed);
@@ -495,8 +600,8 @@ class GeminiApiKeyManager {
     sqliteDb
       .prepare(
         `INSERT INTO gemini_api_keys
-          (id, label, masked_key, key_hash, encrypted_key, iv, auth_tag, status, last_error_code, last_error_message, error_count, request_count, last_used_at, cooldown_until, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, '', 0, 0, NULL, NULL, ?, ?)`
+          (id, label, masked_key, key_hash, encrypted_key, iv, auth_tag, status, last_error_code, last_error_message, error_count, request_count, daily_request_count, daily_usage_date, last_used_at, cooldown_until, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, '', 0, 0, 0, ?, NULL, NULL, ?, ?)`
       )
       .run(
         id,
@@ -506,6 +611,7 @@ class GeminiApiKeyManager {
         encrypted.ciphertext,
         encrypted.iv,
         encrypted.authTag,
+        today,
         nowIso,
         nowIso
       );
@@ -534,31 +640,60 @@ class GeminiApiKeyManager {
     return { deleted: true, maskedKey: row.masked_key };
   }
 
-  resetAllKeys(): number {
+  resetAllKeys(options: { resetDailyUsage?: boolean } = { resetDailyUsage: true }): number {
+    const shouldResetDaily = options.resetDailyUsage !== false;
+    const today = getTodayUsageDate();
     let resetCount = 0;
+
     for (const state of this.envStates.values()) {
-      if (state.status !== 'active') {
-        state.status = 'active';
-        state.lastErrorCode = null;
-        state.lastErrorMessage = '';
-        state.cooldownUntilMs = null;
-        resetCount += 1;
+      const changed =
+        state.status !== 'active' || (shouldResetDaily && state.dailyRequestCount > 0);
+      state.status = 'active';
+      state.lastErrorCode = null;
+      state.lastErrorMessage = '';
+      state.cooldownUntilMs = null;
+      if (shouldResetDaily) {
+        state.dailyRequestCount = 0;
+        state.dailyUsageDate = today;
       }
+      if (changed) resetCount += 1;
     }
 
     const nowIso = new Date().toISOString();
-    const info = sqliteDb
-      .prepare(
-        `UPDATE gemini_api_keys
-         SET status = 'active', last_error_code = NULL, last_error_message = '', cooldown_until = NULL, updated_at = ?
-         WHERE status != 'disabled'`
-      )
-      .run(nowIso);
+    const info = shouldResetDaily
+      ? sqliteDb
+          .prepare(
+            `UPDATE gemini_api_keys
+             SET status = 'active',
+                 last_error_code = NULL,
+                 last_error_message = '',
+                 cooldown_until = NULL,
+                 daily_request_count = 0,
+                 daily_usage_date = ?,
+                 updated_at = ?
+             WHERE status != 'disabled'`
+          )
+          .run(today, nowIso)
+      : sqliteDb
+          .prepare(
+            `UPDATE gemini_api_keys
+             SET status = 'active',
+                 last_error_code = NULL,
+                 last_error_message = '',
+                 cooldown_until = NULL,
+                 updated_at = ?
+             WHERE status != 'disabled'`
+          )
+          .run(nowIso);
 
+    this.lastExhaustedAlertAt = 0;
     return resetCount + Number(info.changes || 0);
   }
 
   private mapDbRowToSummary(row: StoredGeminiKeyRow): GeminiApiKeySummary {
+    const today = getTodayUsageDate();
+    const rowDate = String(row.daily_usage_date || '');
+    const dailyRequestCount = rowDate === today ? Number(row.daily_request_count || 0) : 0;
     return {
       id: String(row.id),
       source: 'db_fallback',
@@ -570,6 +705,8 @@ class GeminiApiKeyManager {
       lastErrorMessage: String(row.last_error_message || ''),
       errorCount: Number(row.error_count || 0),
       requestCount: Number(row.request_count || 0),
+      dailyRequestCount,
+      dailyUsageDate: today,
       lastUsedAt: row.last_used_at ? String(row.last_used_at) : null,
       cooldownUntil: row.cooldown_until ? String(row.cooldown_until) : null,
       createdAt: String(row.created_at),
@@ -599,6 +736,8 @@ class GeminiApiKeyManager {
         lastErrorMessage: state.lastErrorMessage,
         errorCount: state.errorCount,
         requestCount: state.requestCount,
+        dailyRequestCount: state.dailyRequestCount,
+        dailyUsageDate: state.dailyUsageDate,
         lastUsedAt: state.lastUsedAt,
         cooldownUntil: state.cooldownUntilMs ? new Date(state.cooldownUntilMs).toISOString() : null,
         createdAt: state.createdAt,
@@ -622,6 +761,8 @@ class GeminiApiKeyManager {
         lastErrorMessage: state.lastErrorMessage,
         errorCount: state.errorCount,
         requestCount: state.requestCount,
+        dailyRequestCount: state.dailyRequestCount,
+        dailyUsageDate: state.dailyUsageDate,
         lastUsedAt: state.lastUsedAt,
         cooldownUntil: state.cooldownUntilMs ? new Date(state.cooldownUntilMs).toISOString() : null,
         createdAt: state.createdAt,
@@ -640,6 +781,7 @@ class GeminiApiKeyManager {
 
   getPoolStats(): GeminiPoolStats {
     const keys = this.listApiKeys();
+    const today = getTodayUsageDate();
     const primary = keys.find((k) => k.source === 'env_primary');
     const firstActive = keys.find((k) => k.status === 'active');
 
@@ -648,6 +790,7 @@ class GeminiApiKeyManager {
     let error = 0;
     let envFallbackCount = 0;
     let dbFallbackCount = 0;
+    let totalDailyRequests = 0;
 
     for (const key of keys) {
       if (key.status === 'active') active += 1;
@@ -656,6 +799,7 @@ class GeminiApiKeyManager {
 
       if (key.source === 'env_fallback') envFallbackCount += 1;
       if (key.source === 'db_fallback') dbFallbackCount += 1;
+      totalDailyRequests += key.dailyRequestCount;
     }
 
     return {
@@ -668,6 +812,8 @@ class GeminiApiKeyManager {
       active,
       quotaExceeded,
       error,
+      totalDailyRequests,
+      usageDate: today,
     };
   }
 
@@ -782,6 +928,8 @@ class GeminiApiKeyManager {
       }
     }
 
+    this.emitAllKeysExhausted(lastStatus, lastMessage);
+
     return {
       ok: false,
       reason: 'all_exhausted',
@@ -793,25 +941,36 @@ class GeminiApiKeyManager {
 
   /**
    * Server-side helper to invoke Gemini generateContent using the strict priority key chain.
-   * Sends the API key via `x-goog-api-key` header (never in query params) and uses `gemini-4-hydrogen` by default.
+   * Sends the API key via `x-goog-api-key` header and uses `gemini-4-hydrogen` by default.
    */
   async generateText(
     prompt: string,
     options: GeminiGenerateTextOptions = {}
   ): Promise<GeminiExecutionResult<string>> {
     const model = (options.model || DEFAULT_GEMINI_MODEL).trim();
-    const timeoutMs = options.timeoutMs ?? 12000;
+    const timeoutMs = options.timeoutMs ?? 15000;
 
     return this.executeWithGeminiApiKey<string>(async (apiKey) => {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-      const body: Record<string, unknown> = {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: prompt }],
-          },
-        ],
-      };
+      const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+
+      if (Array.isArray(options.history) && options.history.length > 0) {
+        for (const msg of options.history.slice(-8)) {
+          const cleanText = String(msg.text || '').trim();
+          if (!cleanText) continue;
+          contents.push({
+            role: msg.role === 'model' ? 'model' : 'user',
+            parts: [{ text: cleanText.slice(0, 600) }],
+          });
+        }
+      }
+
+      contents.push({
+        role: 'user',
+        parts: [{ text: prompt }],
+      });
+
+      const body: Record<string, unknown> = { contents };
 
       if (options.systemInstruction) {
         body.systemInstruction = {
@@ -820,14 +979,13 @@ class GeminiApiKeyManager {
       }
 
       const generationConfig: Record<string, unknown> = {};
-      if (typeof options.temperature === 'number') {
-        generationConfig.temperature = options.temperature;
-      }
-      if (typeof options.maxOutputTokens === 'number') {
-        generationConfig.maxOutputTokens = options.maxOutputTokens;
-      }
       if (options.responseMimeType) {
         generationConfig.responseMimeType = options.responseMimeType;
+      }
+      if (options.thinkingLevel) {
+        generationConfig.thinkingConfig = {
+          thinkingLevel: options.thinkingLevel,
+        };
       }
       if (Object.keys(generationConfig).length > 0) {
         body.generationConfig = generationConfig;
@@ -865,6 +1023,93 @@ class GeminiApiKeyManager {
           .trim() || '';
 
       return text;
+    });
+  }
+
+  /**
+   * Server-side TTS synthesis via `gemini-3.8-flash-lite-tts` using the same multi-key
+   * failover chain. Returns a ready-to-play WAV buffer for browsers without local Khmer voices.
+   */
+  async generateSpeechWav(
+    text: string,
+    voiceName = 'Kore',
+    timeoutMs = 15000
+  ): Promise<GeminiExecutionResult<{ wavBuffer: Buffer; mimeType: string }>> {
+    const cleanText = text.normalize('NFC').trim().slice(0, 480);
+    return this.executeWithGeminiApiKey<{ wavBuffer: Buffer; mimeType: string }>(async (apiKey) => {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(DEFAULT_TTS_MODEL)}:generateContent`;
+      const body = {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `Read the following Khmer/English reply aloud naturally, warmly, and clearly:\n${cleanText}`,
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName,
+              },
+            },
+          },
+        },
+      };
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+          'User-Agent': 'aistudio-build',
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (!res.ok) {
+        const rawText = await res.text().catch(() => '');
+        const { statusText, message } = parseGeminiErrorPayload(rawText);
+        throw new GeminiHttpError(res.status, statusText, message || `HTTP ${res.status}`);
+      }
+
+      const payload = (await res.json()) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{
+              inlineData?: {
+                mimeType?: string;
+                data?: string;
+              };
+            }>;
+          };
+        }>;
+      };
+
+      const audioPart = payload.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+      const base64Audio = audioPart?.inlineData?.data;
+      const mimeType = audioPart?.inlineData?.mimeType || 'audio/L16;rate=24000';
+      if (!base64Audio) {
+        throw new Error('TTS model returned no audio data');
+      }
+
+      const rawBytes = Buffer.from(base64Audio, 'base64');
+      if (mimeType.toLowerCase().includes('wav')) {
+        return { wavBuffer: rawBytes, mimeType: 'audio/wav' };
+      }
+      if (mimeType.toLowerCase().includes('mp3') || mimeType.toLowerCase().includes('mpeg')) {
+        return { wavBuffer: rawBytes, mimeType: 'audio/mpeg' };
+      }
+
+      const rateMatch = mimeType.match(/rate=(\d+)/i);
+      const sampleRate = rateMatch ? Number.parseInt(rateMatch[1], 10) || 24000 : 24000;
+      const wavBuffer = wrapPcm16MonoToWav(rawBytes, sampleRate);
+      return { wavBuffer, mimeType: 'audio/wav' };
     });
   }
 }

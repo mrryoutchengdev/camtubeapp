@@ -456,9 +456,184 @@ export function createApiApp(): express.Express {
       geminiKeyPriority: {
         primaryEnvConfigured: geminiStats.primaryEnvConfigured,
         activeSource: geminiStats.activeSource,
+        activeKeys: geminiStats.active,
+        totalKeys: geminiStats.total,
+        totalDailyRequests: geminiStats.totalDailyRequests,
+        usageDate: geminiStats.usageDate,
       },
       telegramBotConfigured: telegramBot.isConfigured(),
     });
+  });
+
+  // Safe masked-only Gemini multi-key pool status (never exposes raw API keys)
+  app.get('/api/ai/keys/status', (_req, res) => {
+    setNoCacheHeaders(res);
+    const stats = geminiKeyManager.getPoolStats();
+    const keys = geminiKeyManager.listApiKeys().map((k) => ({
+      id: k.id,
+      source: k.source,
+      priority: k.priority,
+      label: k.label,
+      maskedKey: k.maskedKey,
+      status: k.status,
+      dailyRequestCount: k.dailyRequestCount,
+      dailyUsageDate: k.dailyUsageDate,
+      requestCount: k.requestCount,
+      errorCount: k.errorCount,
+      lastUsedAt: k.lastUsedAt,
+    }));
+    res.json({ ok: true, stats, keys });
+  });
+
+  // Real-time Khmer AI Voice Assistant ("ជំនួយការសំឡេង AI")
+  app.post('/api/ai/voice-assistant', async (req, res) => {
+    setNoCacheHeaders(res);
+    const body = (req.body || {}) as {
+      transcript?: unknown;
+      lang?: unknown;
+      history?: unknown;
+    };
+    const rawTranscript =
+      typeof body.transcript === 'string' ? body.transcript.normalize('NFC').trim() : '';
+    if (!rawTranscript || rawTranscript.length > 600) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Transcript must be a non-empty string under 600 characters.',
+        errorKm: 'សូមនិយាយ ឬវាយសំណួរឱ្យបានត្រឹមត្រូវ (មិនលើស ៦០០ តួអក្សរ)។',
+      });
+    }
+
+    const inputLang: 'km' | 'en' = body.lang === 'en' ? 'en' : 'km';
+    const rawHistory = Array.isArray(body.history) ? body.history : [];
+    const safeHistory: Array<{ role: 'user' | 'model'; text: string }> = [];
+    for (const item of rawHistory.slice(-6)) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as { role?: unknown; text?: unknown };
+      const text = typeof entry.text === 'string' ? entry.text.normalize('NFC').trim() : '';
+      if (!text) continue;
+      safeHistory.push({
+        role: entry.role === 'assistant' || entry.role === 'model' ? 'model' : 'user',
+        text: text.slice(0, 400),
+      });
+    }
+
+    const systemInstruction = [
+      'អ្នកគឺជា "ជំនួយការសំឡេង AI" (Khmer AI Voice Assistant) ដ៏រួសរាយ រាក់ទាក់ និងគួរសម សម្រាប់កម្មវិធីវីដេអូ CamTube។',
+      'ច្បាប់សំខាន់ៗ:',
+      '1. ត្រូវឆ្លើយតបជាភាសាខ្មែរ (អក្សរខ្មែរ) ដោយធម្មជាតិ គួរសម (ប្រើពាក្យ "បាទ/ចាស" ឬ "សូមអរគុណ") ខ្លី និងច្បាស់លាស់ (ត្រឹម ១ ទៅ ២ ប្រយោគខ្លីៗ ងាយស្រួលអានជាសំឡេង TTS) ទោះអ្នកប្រើប្រាស់និយាយខ្មែរ ឬអង់គ្លេសក៏ដោយ។',
+      '2. ប្រសិនបើអ្នកប្រើប្រាស់សុំស្វែងរក បើក ឬចាក់វីដេអូ ចម្រៀង ភាពយន្ត តុក្កតា ខារ៉ាអូខេ ឬឆានែលលើ CamTube សូមដកស្រង់ពាក្យស្វែងរកស្អាតៗដាក់ក្នុង "searchQuery" (ឧ. "VannDa", "រឿងខ្មែរ", "តុក្កតា និយាយខ្មែរ") ហើយឆ្លើយបញ្ជាក់ខ្លីៗជាភាសាខ្មែរ (ឧ. "បាទ អូខេ ខ្ញុំកំពុងស្វែងរកចម្រៀងវណ្ណដាជូនអ្នកឥឡូវនេះ!")។',
+      '3. ប្រសិនបើអ្នកប្រើប្រាស់គ្រាន់តែសួរសំណួរទូទៅ សួរសុខទុក្ខ ឬជជែកលេង សូមទុក "searchQuery" ជា "" (empty string) ហើយឆ្លើយតបយ៉ាងរួសរាយជាភាសាខ្មែរ។',
+      '4. កុំប្រើ Markdown (*, #, bullet points, emoji ច្រើនពេក) ដើម្បីឱ្យសំឡេងអានឮពិរោះ និងធម្មជាតិ។',
+      '5. ត្រឡប់លទ្ធផលជា JSON ត្រឹមត្រូវតាមទម្រង់: {"replyKhmer": string, "searchQuery": string}',
+    ].join('\n');
+
+    const aiResult = await geminiKeyManager.generateText(
+      `[Input language hint: ${inputLang === 'km' ? 'km-KH' : 'en-US'}]\nUser said: ${rawTranscript}`,
+      {
+        model: 'gemini-4-hydrogen',
+        systemInstruction,
+        history: safeHistory,
+        thinkingLevel: 'LOW',
+        responseMimeType: 'application/json',
+        timeoutMs: 14000,
+      }
+    );
+
+    if (!aiResult.ok) {
+      if (aiResult.reason === 'no_keys') {
+        return res.status(503).json({
+          ok: false,
+          reason: 'no_keys',
+          error: 'Gemini AI API key is not configured on the server.',
+          errorKm: 'មិនទាន់មាន Gemini API Key នៅលើម៉ាស៊ីនមេទេ។ សូមកំណត់ GEMINI_API_KEY។',
+        });
+      }
+      if (aiResult.reason === 'all_exhausted') {
+        return res.status(429).json({
+          ok: false,
+          reason: 'all_exhausted',
+          error: 'All configured Gemini API keys reached their quota limit. Please try again shortly or reset quota.',
+          errorKm: 'Gemini API Keys ទាំងអស់បានដល់កម្រិតកំណត់ (Quota) ហើយ។ សូមរង់ចាំបន្តិច ឬ Reset Quota។',
+          attempts: aiResult.attempts,
+        });
+      }
+      return res.status(502).json({
+        ok: false,
+        reason: aiResult.reason,
+        error: aiResult.lastMessage || 'Unable to reach Gemini AI service right now.',
+        errorKm: 'មិនអាចភ្ជាប់ទៅសេវាកម្ម Gemini AI បានទេនៅពេលនេះ។ សូមសាកល្បងម្តងទៀត។',
+        attempts: aiResult.attempts,
+      });
+    }
+
+    let replyKhmer = '';
+    let searchQuery = '';
+
+    const rawText = (aiResult.data || '').trim();
+    if (rawText) {
+      try {
+        const cleanedJson = rawText
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        const parsed = JSON.parse(cleanedJson) as {
+          replyKhmer?: unknown;
+          reply?: unknown;
+          searchQuery?: unknown;
+        };
+        if (typeof parsed.replyKhmer === 'string' && parsed.replyKhmer.trim()) {
+          replyKhmer = parsed.replyKhmer.normalize('NFC').trim().slice(0, 480);
+        } else if (typeof parsed.reply === 'string' && parsed.reply.trim()) {
+          replyKhmer = parsed.reply.normalize('NFC').trim().slice(0, 480);
+        }
+        if (typeof parsed.searchQuery === 'string' && parsed.searchQuery.trim()) {
+          searchQuery = parsed.searchQuery.normalize('NFC').trim().slice(0, 120);
+        }
+      } catch {
+        replyKhmer = rawText.replace(/[*#`_]+/g, '').normalize('NFC').trim().slice(0, 480);
+      }
+    }
+
+    if (!replyKhmer) {
+      return res.status(502).json({
+        ok: false,
+        reason: 'empty_response',
+        error: 'Gemini returned an empty response.',
+        errorKm: 'AI មិនបានបញ្ជូនចម្លើយមកទេ។ សូមសាកល្បងម្តងទៀត។',
+      });
+    }
+
+    return res.json({
+      ok: true,
+      replyKhmer,
+      searchQuery: searchQuery || undefined,
+      keySource: aiResult.source,
+      attempts: aiResult.attempts,
+    });
+  });
+
+  // Server-side Khmer TTS fallback via Gemini TTS (used automatically when browser has no native km-KH voice)
+  app.post('/api/ai/tts', async (req, res) => {
+    setNoCacheHeaders(res);
+    const body = (req.body || {}) as { text?: unknown };
+    const text = typeof body.text === 'string' ? body.text.normalize('NFC').trim() : '';
+    if (!text || text.length > 480) {
+      return res.status(400).json({ ok: false, error: 'Text must be 1 to 480 characters.' });
+    }
+
+    const ttsResult = await geminiKeyManager.generateSpeechWav(text);
+    if (!ttsResult.ok) {
+      const status = ttsResult.reason === 'all_exhausted' ? 429 : ttsResult.reason === 'no_keys' ? 503 : 502;
+      return res.status(status).json({
+        ok: false,
+        reason: ttsResult.reason,
+        error: ttsResult.lastMessage || 'TTS generation unavailable.',
+      });
+    }
+
+    res.setHeader('Content-Type', ttsResult.data.mimeType);
+    res.setHeader('Content-Length', String(ttsResult.data.wavBuffer.length));
+    return res.send(ttsResult.data.wavBuffer);
   });
 
   // Server-side AI Voice Intent resolver (strictly prioritizes process.env.GEMINI_API_KEY first)
@@ -494,10 +669,9 @@ export function createApiApp(): express.Express {
         model: 'gemini-4-hydrogen',
         systemInstruction:
           'You are a concise voice search assistant for CamTube. Extract the clean video search query from the user speech and write a short polite confirmation reply in the same language (Khmer e.g. "បាទ អូខេ រឿងខ្មែររៀបចំរួចហើយ" or English e.g. "Okay, Khmer movies are ready"). Return valid JSON only.',
-        temperature: 0.2,
-        maxOutputTokens: 160,
+        thinkingLevel: 'LOW',
         responseMimeType: 'application/json',
-        timeoutMs: 6000,
+        timeoutMs: 8000,
       }
     );
 
