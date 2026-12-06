@@ -20,7 +20,7 @@ export interface AboutAppConfig {
 
 export const ABOUT_CONFIG: AboutAppConfig = {
   appName: 'CamTubeApp',
-  version: 'v0.0.1',
+  version: 'v1.0.1',
   logoPath: '/logo.png',
   websiteUrl: 'https://camtubapp.vercel.app',
   facebookUrl: 'https://www.facebook.com/share/1AEyh2pd39/',
