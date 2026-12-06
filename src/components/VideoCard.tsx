@@ -89,6 +89,7 @@ export const VideoCard: React.FC<VideoCardProps> = React.memo(({
         <VideoThumbnail
           src={video.thumbnailUrl}
           alt={displayTitle}
+          videoId={video.id}
           duration={video.duration}
           className="w-full aspect-video sm:rounded-xl"
         />

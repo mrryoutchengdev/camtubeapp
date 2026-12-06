@@ -1,17 +1,26 @@
 import React, { useState } from 'react';
 import { Play, Radio } from 'lucide-react';
+import { useWatchProgress } from '../lib/watchProgress.ts';
 
 interface VideoThumbnailProps {
   src: string;
   alt: string;
+  videoId?: string;
+  progress?: number;
   duration?: string;
   className?: string;
 }
 
 export const VideoThumbnail: React.FC<VideoThumbnailProps> = React.memo(
-  ({ src, alt, duration, className = '' }) => {
+  ({ src, alt, videoId, progress, duration, className = '' }) => {
     const [failed, setFailed] = useState(false);
     const isLive = duration?.trim().toUpperCase() === 'LIVE';
+    const storedProgress = useWatchProgress(videoId);
+    const watchPercent =
+      typeof progress === 'number' && Number.isFinite(progress)
+        ? Math.max(0, Math.min(100, progress))
+        : storedProgress;
+    const showProgressBar = !isLive && watchPercent > 0;
 
     return (
       <div className={`relative overflow-hidden bg-[#212121] ${className}`}>
@@ -35,7 +44,9 @@ export const VideoThumbnail: React.FC<VideoThumbnailProps> = React.memo(
         )}
         {duration && (
           <span
-            className={`absolute bottom-2 right-2 px-1.5 py-0.5 rounded text-[11px] font-medium inline-flex items-center gap-1 ${
+            className={`absolute ${
+              showProgressBar ? 'bottom-2.5' : 'bottom-2'
+            } right-2 px-1.5 py-0.5 rounded text-[11px] font-medium inline-flex items-center gap-1 ${
               isLive
                 ? 'bg-[#FF0000] text-white font-semibold tracking-wide'
                 : 'bg-black/85 text-white font-mono-tabular'
@@ -44,6 +55,17 @@ export const VideoThumbnail: React.FC<VideoThumbnailProps> = React.memo(
             {isLive && <Radio className="w-3 h-3 shrink-0" />}
             <span>{duration}</span>
           </span>
+        )}
+        {showProgressBar && (
+          <div
+            aria-label={`${Math.round(watchPercent)}% watched`}
+            className="absolute inset-x-0 bottom-0 h-1 bg-black/50 z-[4] pointer-events-none"
+          >
+            <div
+              className="h-full bg-[#FF0000] transition-[width] duration-300"
+              style={{ width: `${Math.min(100, Math.max(2, watchPercent))}%` }}
+            />
+          </div>
         )}
       </div>
     );

@@ -276,6 +276,8 @@ export interface VideoDimensionsMeta {
   height: number;
   aspectRatio: number;
   isVertical: boolean;
+  channelTitle?: string;
+  channelUrl?: string;
 }
 
 const videoDimensionsCache = new Map<string, VideoDimensionsMeta>();

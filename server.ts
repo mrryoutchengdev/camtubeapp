@@ -7,7 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { apiKeyManager } from './src/server/apiKeyManager.ts';
-import { handleYouTubeAudioStream } from './src/server/audioStream.ts';
+import {
+  handleYouTubeAudioStream,
+  handleYouTubeVideoDownload,
+} from './src/server/audioStream.ts';
 import { normalizeSearchQuery, ytCache } from './src/server/cache.ts';
 import { encryptToken } from './src/server/crypto.ts';
 import { getOrCreateAppSecret, sqliteDb } from './src/server/db.ts';
@@ -284,6 +287,91 @@ function setNoCacheHeaders(res: express.Response): void {
   res.setHeader('Expires', '0');
 }
 
+function setEdgeCacheHeaders(res: express.Response, maxAgeSec = 60, swrSec = 300): void {
+  res.setHeader(
+    'Cache-Control',
+    `public, max-age=${maxAgeSec}, stale-while-revalidate=${swrSec}`
+  );
+}
+
+interface SsrInitialFeedPayload {
+  items: YouTubeVideo[];
+  shorts: YouTubeVideo[];
+  generatedAt: number;
+}
+
+let ssrHomeCache: { payload: SsrInitialFeedPayload; expiresAt: number } | null = null;
+let ssrHomeRefreshPromise: Promise<SsrInitialFeedPayload | null> | null = null;
+
+function serializeSafeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+async function warmSsrHomeFeedCache(): Promise<SsrInitialFeedPayload | null> {
+  if (ssrHomeRefreshPromise) return ssrHomeRefreshPromise;
+  ssrHomeRefreshPromise = (async () => {
+    try {
+      const rss = await getAutoFetchedYouTubeVideos('all');
+      const rawItems = rss.items ?? [];
+      const regularItems = prioritizeHomeLongFormFeed(
+        rawItems.filter((v) => isRegularLongFormVideo(v))
+      ).slice(0, 24);
+      const shortsItems = rawItems.filter((v) => !isRegularLongFormVideo(v)).slice(0, 12);
+      if (regularItems.length > 0) {
+        const payload: SsrInitialFeedPayload = {
+          items: regularItems,
+          shorts: shortsItems,
+          generatedAt: Date.now(),
+        };
+        ssrHomeCache = { payload, expiresAt: Date.now() + 3 * 60 * 1000 };
+        return payload;
+      }
+      return ssrHomeCache?.payload ?? null;
+    } catch {
+      return ssrHomeCache?.payload ?? null;
+    } finally {
+      ssrHomeRefreshPromise = null;
+    }
+  })();
+  return ssrHomeRefreshPromise;
+}
+
+async function getSsrInitialHomePayload(): Promise<SsrInitialFeedPayload | null> {
+  if (ssrHomeCache && ssrHomeCache.expiresAt > Date.now()) {
+    return ssrHomeCache.payload;
+  }
+  if (ssrHomeCache) {
+    // Stale-while-revalidate: serve cached SSR snapshot immediately and refresh in background
+    void warmSsrHomeFeedCache();
+    return ssrHomeCache.payload;
+  }
+  // Cold start: wait briefly (max 450ms) so initial page load never stalls
+  try {
+    return await Promise.race([
+      warmSsrHomeFeedCache(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 450)),
+    ]);
+  } catch {
+    return null;
+  }
+}
+
+function injectSsrPayloadIntoHtml(html: string, payload: SsrInitialFeedPayload | null): string {
+  if (!payload || payload.items.length === 0) return html;
+  const scriptTag = `<script id="camtube-ssr-data">window.__CAMTUBE_SSR__=${serializeSafeInlineJson(
+    payload
+  )};</script>`;
+  if (html.includes('</head>')) {
+    return html.replace('</head>', `${scriptTag}\n</head>`);
+  }
+  return `${scriptTag}\n${html}`;
+}
+
 function shuffleInPlace<T>(items: T[]): T[] {
   for (let i = items.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -483,12 +571,27 @@ export function createApiApp(): express.Express {
       // Fallback to package.json version if android/app/build.gradle is absent
     }
 
+    let iosVersion = pkgVersion;
+    try {
+      const pbxRaw = fs.readFileSync(
+        path.resolve(__dirname, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj'),
+        'utf8'
+      );
+      const match = pbxRaw.match(/MARKETING_VERSION\s*=\s*([^;]+);/);
+      if (match?.[1]?.trim()) {
+        iosVersion = match[1].trim().replace(/^["']|["']$/g, '');
+      }
+    } catch {
+      // Fallback to package.json version if iOS project.pbxproj is absent
+    }
+
     res.json({
       ok: true,
       version: pkgVersion,
       platforms: {
         pwa: pkgVersion,
         android: androidVersion,
+        ios: iosVersion,
         windows: pkgVersion,
         mac: pkgVersion,
       },
@@ -661,6 +764,75 @@ export function createApiApp(): express.Express {
   });
   app.get('/api/youtube/audio/:videoId', (req, res) => {
     void handleYouTubeAudioStream(req, res);
+  });
+
+  // Progressive MP4 Video Download Proxy (for Offline Local Device Storage / IndexedDB)
+  app.options('/api/youtube/download/:videoId', (req, res) => {
+    void handleYouTubeVideoDownload(req, res);
+  });
+  app.head('/api/youtube/download/:videoId', (req, res) => {
+    void handleYouTubeVideoDownload(req, res);
+  });
+  app.get('/api/youtube/download/:videoId', (req, res) => {
+    void handleYouTubeVideoDownload(req, res);
+  });
+
+  // Subscribed Channels Notifications Feed (checks latest uploads from subscribed channels, cached 3 min)
+  app.get('/api/youtube/notifications', async (req, res) => {
+    const rawChannels = typeof req.query.channels === 'string' ? req.query.channels : '';
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const channelIds = Array.from(
+      new Set(
+        rawChannels
+          .split(',')
+          .map((s) => s.trim())
+          .filter((id) => /^[a-zA-Z0-9_-]{4,128}$/.test(id))
+      )
+    ).slice(0, 25);
+
+    if (channelIds.length === 0) {
+      setEdgeCacheHeaders(res, 30, 120);
+      return res.json({ items: [], fetchedAt: new Date().toISOString() });
+    }
+
+    const cacheKey = `yt:notifications:v1:${[...channelIds].sort().join(',')}`;
+    if (!forceRefresh) {
+      const cached = ytCache.get<{ items: YouTubeVideo[]; fetchedAt: string }>(cacheKey);
+      if (cached) {
+        setEdgeCacheHeaders(res, 60, 180);
+        return res.json({ ...cached.value, cacheHit: true });
+      }
+    }
+
+    try {
+      const results = await Promise.allSettled(
+        channelIds.map((chId) => fetchChannelFeed(chId, undefined, { forceRefresh }))
+      );
+      const merged = new Map<string, YouTubeVideo>();
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          for (const vid of r.value.slice(0, 6)) {
+            if (!merged.has(vid.id)) {
+              merged.set(vid.id, vid);
+            }
+          }
+        }
+      }
+      const sorted = Array.from(merged.values())
+        .sort((a, b) => (Date.parse(b.publishedAt) || 0) - (Date.parse(a.publishedAt) || 0))
+        .slice(0, 30);
+      const enriched = sorted.length > 0 ? await enrichVideosWithRealChannelStats(sorted) : [];
+      const payload = { items: enriched, fetchedAt: new Date().toISOString() };
+      ytCache.set(cacheKey, payload, 3 * 60, 1);
+      if (forceRefresh) {
+        setNoCacheHeaders(res);
+      } else {
+        setEdgeCacheHeaders(res, 60, 180);
+      }
+      return res.json({ ...payload, cacheHit: false });
+    } catch {
+      return res.status(500).json({ error: 'Failed loading channel notifications.' });
+    }
   });
 
   // Live YouTube Shorts Feed (Mixed All-Category ចម្រុះ, strictly < 60 seconds, Continuous Infinite Stream)
@@ -1394,16 +1566,20 @@ export function createApiApp(): express.Express {
     return res.json({ items, cacheHit: false, quotaLog: log });
   });
 
-  // Channel Uploads via Data API v3 Pool or Official YouTube Atom Feed
+  // Channel Uploads via Data API v3 Pool or Complete Live Innertube + Uploads Playlist Feed
   app.get('/api/youtube/channel/:channelId/uploads', async (req, res) => {
-    setNoCacheHeaders(res);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    if (forceRefresh) {
+      setNoCacheHeaders(res);
+    } else {
+      setEdgeCacheHeaders(res, 60, 300);
+    }
 
     const channelId = req.params.channelId;
     if (!/^[a-zA-Z0-9_-]{4,128}$/.test(channelId)) {
       return res.status(400).json({ error: 'Invalid channel ID format.' });
     }
 
-    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const pageToken =
       typeof req.query.pageToken === 'string' && req.query.pageToken.trim()
         ? req.query.pageToken.trim().slice(0, 512)
@@ -1413,7 +1589,7 @@ export function createApiApp(): express.Express {
         ? req.query.channelTitle.normalize('NFC').trim().slice(0, 140)
         : undefined;
 
-    const cacheKey = `yt:channel:full:v2:${channelId}:${pageToken || 'p1'}`;
+    const cacheKey = `yt:channel:full:v3:${channelId}:${pageToken || 'p1'}`;
     if (!forceRefresh && !pageToken) {
       const cached = ytCache.get<{
         channel: {
@@ -1455,10 +1631,10 @@ export function createApiApp(): express.Express {
       }
     }
 
-    // 1. Primary: YouTube Data API v3 paginated uploads playlist (unless explicitly continuing an Innertube token)
+    // 1. Primary: YouTube Data API v3 paginated uploads playlist (up to 8 pages = 400 videos on initial load)
     const isInnertubeToken = Boolean(pageToken && pageToken.startsWith('it_'));
     const apiUploads = !isInnertubeToken
-      ? await fetchChannelUploadsViaDataApi(channelId, { pageToken, maxPages: 4 })
+      ? await fetchChannelUploadsViaDataApi(channelId, { pageToken, maxPages: 8 })
       : null;
 
     let payload: {
@@ -2528,13 +2704,44 @@ export class ErrorOverlay extends HTMLElement {}
     }
 
     app.use(vite.middlewares);
+
+    // SSR-cached index.html fallback in dev mode (injects cached initial Home feed snapshot)
+    app.get('*', async (req, res, next) => {
+      if (req.path.startsWith('/api/') || req.path.includes('.')) {
+        return next();
+      }
+      try {
+        const templatePath = path.resolve(__dirname, 'index.html');
+        let html = fs.readFileSync(templatePath, 'utf-8');
+        html = await vite.transformIndexHtml(req.originalUrl, html);
+        const ssrPayload = await getSsrInitialHomePayload();
+        html = injectSsrPayloadIntoHtml(html, ssrPayload);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(html);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    const distIndexPath = path.join(distDir, 'index.html');
+    const baseDistHtml = fs.existsSync(distIndexPath)
+      ? fs.readFileSync(distIndexPath, 'utf-8')
+      : null;
+    app.use(express.static(distDir, { index: false, maxAge: '1h' }));
+    app.get('*', async (_req, res) => {
+      if (baseDistHtml) {
+        const ssrPayload = await getSsrInitialHomePayload();
+        const rendered = injectSsrPayloadIntoHtml(baseDistHtml, ssrPayload);
+        setEdgeCacheHeaders(res, 30, 120);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(rendered);
+        return;
+      }
+      res.sendFile(distIndexPath);
     });
   }
+
+  // Warm SSR Home feed cache asynchronously on server startup
+  void warmSsrHomeFeedCache();
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`CamTube server running on http://0.0.0.0:${PORT}`);

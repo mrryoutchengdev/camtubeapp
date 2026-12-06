@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Download, Globe, Laptop, Monitor, Smartphone, X } from 'lucide-react';
+import { Check, Download, Globe, Laptop, Monitor, Smartphone, TabletSmartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { resolveApiUrl } from '../lib/api.ts';
 import type { Language } from '../types.ts';
@@ -29,6 +29,7 @@ function resolveReleaseRepo(): string {
 
 interface ReleaseAssetUrls {
   androidApk: string;
+  iosIpa: string;
   windowsExe: string;
   macDmg: string;
 }
@@ -36,6 +37,7 @@ interface ReleaseAssetUrls {
 interface PlatformVersions {
   pwa: string;
   android: string;
+  ios: string;
   windows: string;
   mac: string;
 }
@@ -50,6 +52,7 @@ function buildDefaultVersions(): PlatformVersions {
   return {
     pwa: base,
     android: base,
+    ios: base,
     windows: base,
     mac: base,
   };
@@ -60,6 +63,7 @@ function buildDefaultReleaseAssets(repoSlug: string): ReleaseAssetUrls {
   const base = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`;
   return {
     androidApk: `${base}/download/camtube-debug.apk`,
+    iosIpa: base,
     windowsExe: base,
     macDmg: base,
   };
@@ -82,6 +86,7 @@ async function resolveSourceCodeVersions(): Promise<PlatformVersions> {
         platforms?: {
           pwa?: unknown;
           android?: unknown;
+          ios?: unknown;
           windows?: unknown;
           mac?: unknown;
         };
@@ -90,6 +95,7 @@ async function resolveSourceCodeVersions(): Promise<PlatformVersions> {
       const resolved: PlatformVersions = {
         pwa: normalizeVersion(data.platforms?.pwa, base),
         android: normalizeVersion(data.platforms?.android, base),
+        ios: normalizeVersion(data.platforms?.ios, base),
         windows: normalizeVersion(data.platforms?.windows, base),
         mac: normalizeVersion(data.platforms?.mac, base),
       };
@@ -136,6 +142,10 @@ async function resolveLatestReleaseAssets(): Promise<ReleaseAssetUrls> {
           pick((n) => n.endsWith('.apk') && !n.includes('debug')) ||
           pick((n) => n.endsWith('.apk')) ||
           defaults.androidApk,
+        iosIpa:
+          pick((n) => n.endsWith('.ipa') && !n.includes('unsigned')) ||
+          pick((n) => n.endsWith('.ipa')) ||
+          defaults.iosIpa,
         windowsExe:
           pick((n) => n.endsWith('.exe')) ||
           pick((n) => n.endsWith('.msi')) ||
@@ -159,7 +169,7 @@ interface AppDownloadSuiteProps {
 
 /**
  * Redesigned multi-platform app download suite ordered with PWA at the very top,
- * followed by Android OS APK, Windows, and Mac, each displaying the live version
+ * followed by Android OS APK, iOS IPA, Windows, and Mac, each displaying the live version
  * automatically read from the application source code.
  */
 export const AppDownloadSuite: React.FC<AppDownloadSuiteProps> = ({ lang }) => {
@@ -200,6 +210,14 @@ export const AppDownloadSuite: React.FC<AppDownloadSuiteProps> = ({ lang }) => {
       subtitle: lang === 'km' ? 'ទូរស័ព្ទ និងថេប្លេត (.apk)' : 'Phone & Tablet (.apk)',
       version: versions.android,
       icon: Smartphone,
+    },
+    {
+      id: 'ios',
+      href: assets.iosIpa,
+      label: 'iOS IPA',
+      subtitle: lang === 'km' ? 'iPhone និង iPad (.ipa)' : 'iPhone & iPad (.ipa)',
+      version: versions.ios,
+      icon: TabletSmartphone,
     },
     {
       id: 'windows',
@@ -281,7 +299,7 @@ export const AppDownloadSuite: React.FC<AppDownloadSuiteProps> = ({ lang }) => {
           </span>
         </button>
 
-        {/* 2. Native Installers in Strict Order: Android OS APK, Windows, Mac */}
+        {/* 2. Native Installers in Strict Order: Android OS APK, iOS IPA, Windows, Mac */}
         <div className="divide-y divide-[#E5E5E5] dark:divide-[#2D2D2D] rounded-xl border border-[#DCDCDC] dark:border-[#303030] bg-white dark:bg-[#222222] overflow-hidden">
           {nativePlatforms.map((platform) => {
             const Icon = platform.icon;

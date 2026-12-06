@@ -7,7 +7,7 @@
   "background_color": "#0F0F0F",
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
-  "orientation": "any",
+  "orientation": "portrait-primary",
   "start_url": "/",
   "scope": "/",
   "icons": [

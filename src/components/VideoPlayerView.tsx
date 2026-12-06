@@ -33,6 +33,12 @@ import {
   type BackgroundAudioControls,
 } from '../hooks/useBackgroundMediaSession.ts';
 import { formatCompactNumber, formatTimeAgo, t } from '../lib/i18n.ts';
+import { allowVideoLandscape, restoreAppPortrait } from '../lib/orientationLock.ts';
+import {
+  flushWatchProgress,
+  getWatchProgressEntry,
+  recordWatchProgress,
+} from '../lib/watchProgress.ts';
 import type { Language, RatingState, YouTubeVideo } from '../types.ts';
 import type { ChannelNavigationTarget } from './VideoCard.tsx';
 import { VideoThumbnail } from './VideoThumbnail.tsx';
@@ -635,10 +641,23 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
                   ev.target.unMute();
                   ev.target.setVolume(savedVolumeRef.current || 100);
                 }
+                const savedProgress = getWatchProgressEntry(initialVideoId);
+                const resumeAt =
+                  savedProgress &&
+                  savedProgress.progress >= 2 &&
+                  savedProgress.progress < 95 &&
+                  savedProgress.currentTime >= 3 &&
+                  savedProgress.duration - savedProgress.currentTime > 5
+                    ? Math.floor(savedProgress.currentTime)
+                    : 0;
+                if (resumeAt > 0) {
+                  ev.target.seekTo(resumeAt, true);
+                  setCurrentTime(resumeAt);
+                }
                 if (autoPlayRef.current) {
                   userPausedRef.current = false;
                   ev.target.playVideo();
-                  void audioControlsRef.current?.play();
+                  void audioControlsRef.current?.play(resumeAt > 0 ? resumeAt : undefined);
                 }
               } catch {
                 // Ignore transient API errors
@@ -714,6 +733,15 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
                 isPlayingRef.current = false;
                 setIsPlaying(false);
                 setIsBuffering(false);
+                try {
+                  const ct = ev.target.getCurrentTime?.() ?? 0;
+                  const dur = ev.target.getDuration?.() ?? 0;
+                  if (Number.isFinite(ct) && ct >= 1 && Number.isFinite(dur) && dur > 0) {
+                    recordWatchProgress(videoRef.current.id, ct, dur, { force: true });
+                  }
+                } catch {
+                  // Ignore
+                }
               } else if (state === 3) {
                 // BUFFERING
                 if (!userPausedRef.current && !audioActiveRef.current) {
@@ -727,6 +755,17 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
                   if (audioElDur > 0 && audioElTime < audioElDur - 1.5) {
                     return;
                   }
+                }
+                try {
+                  const dur = ev.target.getDuration?.() ?? 0;
+                  recordWatchProgress(
+                    videoRef.current.id,
+                    dur > 0 ? dur : 100,
+                    dur > 0 ? dur : 100,
+                    { completed: true }
+                  );
+                } catch {
+                  recordWatchProgress(videoRef.current.id, 100, 100, { completed: true });
                 }
                 isPlayingRef.current = false;
                 setHasEnded(true);
@@ -816,22 +855,60 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
 
     if (playerReadyRef.current && ytPlayerRef.current && loadedVideoIdRef.current !== video.id) {
       loadedVideoIdRef.current = video.id;
+      const savedProgress = getWatchProgressEntry(video.id);
+      const resumeAt =
+        savedProgress &&
+        savedProgress.progress >= 2 &&
+        savedProgress.progress < 95 &&
+        savedProgress.currentTime >= 3 &&
+        savedProgress.duration - savedProgress.currentTime > 5
+          ? Math.floor(savedProgress.currentTime)
+          : 0;
       try {
         if (autoPlayRef.current || backgroundPlayRef.current) {
           userPausedRef.current = false;
           isPlayingRef.current = true;
           ytPlayerRef.current.loadVideoById(video.id);
+          if (resumeAt > 0) {
+            ytPlayerRef.current.seekTo(resumeAt, true);
+            setCurrentTime(resumeAt);
+          }
           setIsPlaying(true);
         } else {
           userPausedRef.current = true;
           isPlayingRef.current = false;
           ytPlayerRef.current.cueVideoById(video.id);
+          if (resumeAt > 0) {
+            ytPlayerRef.current.seekTo(resumeAt, true);
+            setCurrentTime(resumeAt);
+          }
           setIsPlaying(false);
         }
       } catch {
         // Ignore load errors
       }
     }
+    return () => {
+      const closingVideoId = video.id;
+      try {
+        const useAudio = audioActiveRef.current && audioControlsRef.current;
+        const ct = useAudio
+          ? audioControlsRef.current!.getCurrentTime()
+          : ytPlayerRef.current && playerReadyRef.current
+            ? ytPlayerRef.current.getCurrentTime()
+            : 0;
+        const dur = useAudio
+          ? audioControlsRef.current!.getDuration()
+          : ytPlayerRef.current && playerReadyRef.current
+            ? ytPlayerRef.current.getDuration()
+            : 0;
+        if (Number.isFinite(ct) && ct >= 1 && Number.isFinite(dur) && dur > 0) {
+          recordWatchProgress(closingVideoId, ct, dur, { force: true });
+        }
+      } catch {
+        // Ignore progress flush errors on switch/unmount
+      }
+    };
   }, [video.id]);
 
   // Poll playback progress, buffered fraction & lock-screen-safe state reconciliation at 4Hz
@@ -855,6 +932,9 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
         const dur = player.getDuration();
         if (Number.isFinite(ct) && ct >= 0) setCurrentTime(ct);
         if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+        if (Number.isFinite(ct) && ct >= 1 && Number.isFinite(dur) && dur > 0) {
+          recordWatchProgress(videoRef.current.id, ct, dur);
+        }
 
         // Seamless end-of-track auto-advance (fallback when HTML5 <audio> is inactive / LIVE)
         if (
@@ -864,6 +944,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
           (autoPlayRef.current || backgroundPlayRef.current) &&
           lastAutoAdvanceVideoIdRef.current !== videoRef.current.id
         ) {
+          recordWatchProgress(videoRef.current.id, dur, dur, { completed: true });
           lastAutoAdvanceVideoIdRef.current = videoRef.current.id;
           setHasEnded(true);
           handlePlayNext();
@@ -1017,6 +1098,9 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
     if (!isSeekingRef.current) {
       if (Number.isFinite(ct) && ct >= 0) setCurrentTime(ct);
       if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+      if (Number.isFinite(ct) && ct >= 1 && Number.isFinite(dur) && dur > 0) {
+        recordWatchProgress(videoRef.current.id, ct, dur);
+      }
     }
     // Gentle foreground video-to-audio drift correction while screen is awake
     if (!document.hidden && isPlayingRef.current && !userPausedRef.current) {
@@ -1036,6 +1120,10 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
   }, []);
 
   const handleAudioEnded = useCallback(() => {
+    const dur = audioControlsRef.current?.getDuration() ?? 0;
+    recordWatchProgress(videoRef.current.id, dur > 0 ? dur : 100, dur > 0 ? dur : 100, {
+      completed: true,
+    });
     setHasEnded(true);
     if (
       (autoPlayRef.current || backgroundPlayRef.current) &&
@@ -1108,16 +1196,70 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
     }
   }, []);
 
-  // Track viewport size for accurate Original Aspect Ratio & Fullscreen Zoom calculations
+  const manualFullscreenRef = useRef(false);
+
+  // Track viewport size & handle mobile physical rotation into/out of landscape video fullscreen
   useEffect(() => {
+    const isCompactTouchDevice = () =>
+      Math.min(window.innerWidth, window.innerHeight) <= 640 &&
+      (window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window);
+
     const onResize = () => {
-      setViewportSize({ w: window.innerWidth, h: window.innerHeight });
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      setViewportSize({ w, h });
+
+      if (!minimized && !videoDims.isVertical && isCompactTouchDevice()) {
+        if (w > h && !isFullscreen) {
+          manualFullscreenRef.current = false;
+          setIsFullscreen(true);
+          setControlsVisible(true);
+          setSpeedMenuOpen(false);
+        } else if (h > w && isFullscreen && !manualFullscreenRef.current) {
+          setIsFullscreen(false);
+          setSpeedMenuOpen(false);
+        }
+      }
     };
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
     return () => {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
+    };
+  }, [isFullscreen, minimized, videoDims.isVertical]);
+
+  // Allow independent landscape rotation while watching an expanded non-vertical video,
+  // and immediately lock back to portrait when minimized, closed, or watching vertical videos.
+  useEffect(() => {
+    if (minimized) {
+      manualFullscreenRef.current = false;
+      if (isFullscreen) setIsFullscreen(false);
+      restoreAppPortrait();
+      flushWatchProgress();
+      return;
+    }
+    if (isFullscreen) {
+      allowVideoLandscape(!videoDims.isVertical);
+    } else if (!videoDims.isVertical) {
+      // Allow physical sensor landscape rotation on mobile while watching a regular video
+      const isCompactTouch =
+        Math.min(window.innerWidth, window.innerHeight) <= 640 &&
+        (window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window);
+      if (isCompactTouch) {
+        allowVideoLandscape(false);
+      } else {
+        restoreAppPortrait();
+      }
+    } else {
+      restoreAppPortrait();
+    }
+  }, [isFullscreen, minimized, videoDims.isVertical]);
+
+  // Always restore portrait orientation lock when VideoPlayerView unmounts
+  useEffect(() => {
+    return () => {
+      restoreAppPortrait();
     };
   }, []);
 
@@ -1127,17 +1269,16 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
       const doc = document as Document & { webkitFullscreenElement?: Element | null };
       const nativeFs = Boolean(document.fullscreenElement || doc.webkitFullscreenElement);
       if (!nativeFs && isFullscreen) {
+        manualFullscreenRef.current = false;
         setIsFullscreen(false);
-        try {
-          (screen.orientation as ScreenOrientation & { unlock?: () => void })?.unlock?.();
-        } catch {
-          // Ignore orientation unlock errors
-        }
+        restoreAppPortrait();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isFullscreen) {
+        manualFullscreenRef.current = false;
         setIsFullscreen(false);
+        restoreAppPortrait();
       }
     };
     document.addEventListener('fullscreenchange', onFsChange);
@@ -1213,6 +1354,24 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
     setControlsVisible(true);
     audioControlsRef.current?.pause();
     const player = ytPlayerRef.current;
+    try {
+      const useAudio = audioActiveRef.current && audioControlsRef.current;
+      const ct = useAudio
+        ? audioControlsRef.current!.getCurrentTime()
+        : player && playerReadyRef.current
+          ? player.getCurrentTime()
+          : 0;
+      const dur = useAudio
+        ? audioControlsRef.current!.getDuration()
+        : player && playerReadyRef.current
+          ? player.getDuration()
+          : 0;
+      if (Number.isFinite(ct) && ct >= 1 && Number.isFinite(dur) && dur > 0) {
+        recordWatchProgress(videoRef.current.id, ct, dur, { force: true });
+      }
+    } catch {
+      // Ignore
+    }
     if (player && playerReadyRef.current) {
       try {
         player.pauseVideo();
@@ -1342,6 +1501,9 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
         player.seekTo(target, true);
       }
       setCurrentTime(target);
+      if (dur > 0) {
+        recordWatchProgress(videoRef.current.id, target, dur, { force: true });
+      }
     } catch {
       // Ignore
     }
@@ -1362,6 +1524,9 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
         player.seekTo(clamped, true);
       }
       setCurrentTime(clamped);
+      if (dur > 0) {
+        recordWatchProgress(videoRef.current.id, clamped, dur, { force: true });
+      }
     } catch {
       // Ignore
     }
@@ -1377,35 +1542,46 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
     };
 
     if (!isFullscreen) {
+      manualFullscreenRef.current = true;
       setIsFullscreen(true);
       setControlsVisible(true);
       setSpeedMenuOpen(false);
+      const preferLandscape = !videoDims.isVertical;
       try {
         if (container?.requestFullscreen) {
-          void container.requestFullscreen().catch(() => {});
+          void container
+            .requestFullscreen()
+            .then(() => allowVideoLandscape(preferLandscape))
+            .catch(() => allowVideoLandscape(preferLandscape));
         } else if (container?.webkitRequestFullscreen) {
-          void Promise.resolve(container.webkitRequestFullscreen()).catch(() => {});
+          void Promise.resolve(container.webkitRequestFullscreen())
+            .then(() => allowVideoLandscape(preferLandscape))
+            .catch(() => allowVideoLandscape(preferLandscape));
+        } else {
+          allowVideoLandscape(preferLandscape);
         }
-        const orientation = screen.orientation as ScreenOrientation & {
-          lock?: (type: string) => Promise<void>;
-        };
-        orientation?.lock?.(videoDims.isVertical ? 'portrait' : 'landscape').catch(() => {});
+        allowVideoLandscape(preferLandscape);
       } catch {
-        // CSS fixed fullscreen fallback remains active cleanly
+        allowVideoLandscape(preferLandscape);
       }
     } else {
+      manualFullscreenRef.current = false;
       setIsFullscreen(false);
       setSpeedMenuOpen(false);
       try {
         if (document.fullscreenElement && document.exitFullscreen) {
-          void document.exitFullscreen().catch(() => {});
+          void document
+            .exitFullscreen()
+            .finally(() => restoreAppPortrait())
+            .catch(() => {});
         } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
-          void Promise.resolve(doc.webkitExitFullscreen()).catch(() => {});
+          void Promise.resolve(doc.webkitExitFullscreen())
+            .finally(() => restoreAppPortrait())
+            .catch(() => {});
         }
-        const orientation = screen.orientation as ScreenOrientation & { unlock?: () => void };
-        orientation?.unlock?.();
+        restoreAppPortrait();
       } catch {
-        // Ignore
+        restoreAppPortrait();
       }
     }
   }, [isFullscreen, videoDims.isVertical]);
@@ -1709,6 +1885,14 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
   const progressPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const bufferedPercent = Math.min(100, bufferedRatio * 100);
 
+  // Independent landscape video fallback: when a landscape video is in fullscreen on a
+  // portrait-locked mobile browser/WebView that ignores screen.orientation.lock('landscape'),
+  // rotate ONLY the video stage 90° into true fullscreen landscape.
+  const useRotatedLandscapeStage =
+    isFullscreen && !videoDims.isVertical && viewportSize.h > viewportSize.w;
+  const effectiveStageWidth = useRotatedLandscapeStage ? viewportSize.h : viewportSize.w;
+  const effectiveStageHeight = useRotatedLandscapeStage ? viewportSize.w : viewportSize.h;
+
   /**
    * Computes exact aspect-ratio containment geometry (`object-fit: contain` behavior for iframes)
    * so both vertical (9:16) and horizontal (16:9 / 4:3 / 21:9) videos render in their full
@@ -1741,26 +1925,27 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
       return { width: '100%', height: '100%' };
     }
 
-    const screenRatio = viewportSize.w / Math.max(1, viewportSize.h);
+    const screenRatio = effectiveStageWidth / Math.max(1, effectiveStageHeight);
     if (screenRatio > targetRatio) {
       return {
-        width: `${Math.floor(viewportSize.h * targetRatio)}px`,
-        height: '100dvh',
+        width: `${Math.floor(effectiveStageHeight * targetRatio)}px`,
+        height: useRotatedLandscapeStage ? `${effectiveStageHeight}px` : '100dvh',
       };
     }
     return {
-      width: '100vw',
-      height: `${Math.floor(viewportSize.w / targetRatio)}px`,
+      width: useRotatedLandscapeStage ? `${effectiveStageWidth}px` : '100vw',
+      height: `${Math.floor(effectiveStageWidth / targetRatio)}px`,
     };
   }, [
+    effectiveStageHeight,
+    effectiveStageWidth,
     fullscreenZoom,
     inlineZoom,
     isFullscreen,
     minimized,
+    useRotatedLandscapeStage,
     videoDims.aspectRatio,
     videoDims.isVertical,
-    viewportSize.h,
-    viewportSize.w,
   ]);
 
   /**
@@ -1798,29 +1983,30 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
     }
 
     // Fullscreen Zoom Fill (explicit pinch-to-zoom): cover viewport cleanly at native ratio
-    const screenRatio = viewportSize.w / Math.max(1, viewportSize.h);
+    const screenRatio = effectiveStageWidth / Math.max(1, effectiveStageHeight);
     if (screenRatio > targetRatio) {
       return {
-        width: '100vw',
-        height: `${Math.ceil(viewportSize.w / targetRatio)}px`,
+        width: useRotatedLandscapeStage ? `${effectiveStageWidth}px` : '100vw',
+        height: `${Math.ceil(effectiveStageWidth / targetRatio)}px`,
         transform: 'none',
         transition,
       };
     }
     return {
-      width: `${Math.ceil(viewportSize.h * targetRatio)}px`,
-      height: '100dvh',
+      width: `${Math.ceil(effectiveStageHeight * targetRatio)}px`,
+      height: useRotatedLandscapeStage ? `${effectiveStageHeight}px` : '100dvh',
       transform: 'none',
       transition,
     };
   }, [
+    effectiveStageHeight,
+    effectiveStageWidth,
     fullscreenZoom,
     inlineZoom,
     isFullscreen,
     minimized,
+    useRotatedLandscapeStage,
     videoDims.aspectRatio,
-    viewportSize.h,
-    viewportSize.w,
   ]);
 
   const miniOpacity = miniDismissing
@@ -1947,6 +2133,9 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
             minimized ? 'flex items-center gap-2.5 px-2.5 pb-2 pt-0.5' : 'lg:col-span-8 min-w-0'
           }
         >
+          {useRotatedLandscapeStage && (
+            <div aria-hidden="true" className="fixed inset-0 z-[99] bg-black" />
+          )}
           {/* Persistent Top-Pinned Video Player Stage (Zero White Gap Padding, Seamless Black Safe Area) */}
           <div
             ref={playerContainerRef}
@@ -2019,25 +2208,37 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
                 : undefined
             }
             style={
-              !minimized && !isFullscreen && stageDragY > 0
+              useRotatedLandscapeStage
                 ? {
-                    transform: `translate3d(0, ${stageDragY}px, 0) scale(${Math.max(
-                      0.9,
-                      1 - stageDragY / 900
-                    )})`,
-                    borderRadius: '16px',
-                    transition: stageDragging
-                      ? 'none'
-                      : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    position: 'fixed',
+                    top: '50%',
+                    left: '50%',
+                    width: `${viewportSize.h}px`,
+                    height: `${viewportSize.w}px`,
+                    transform: 'translate(-50%, -50%) rotate(90deg)',
+                    transformOrigin: 'center center',
                   }
-                : undefined
+                : !minimized && !isFullscreen && stageDragY > 0
+                  ? {
+                      transform: `translate3d(0, ${stageDragY}px, 0) scale(${Math.max(
+                        0.9,
+                        1 - stageDragY / 900
+                      )})`,
+                      borderRadius: '16px',
+                      transition: stageDragging
+                        ? 'none'
+                        : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    }
+                  : undefined
             }
             className={
-              isFullscreen
-                ? 'fixed inset-0 z-[100] w-screen h-dvh bg-black flex items-center justify-center overflow-hidden select-none'
-                : minimized
-                  ? 'relative w-24 sm:w-28 aspect-video rounded-lg overflow-hidden bg-black shrink-0 shadow-sm'
-                  : 'sticky top-0 z-30 w-full bg-black pt-safe lg:static lg:rounded-b-2xl overflow-hidden shadow-md select-none'
+              useRotatedLandscapeStage
+                ? 'fixed z-[100] bg-black flex items-center justify-center overflow-hidden select-none'
+                : isFullscreen
+                  ? 'fixed inset-0 z-[100] w-screen h-dvh bg-black flex items-center justify-center overflow-hidden select-none'
+                  : minimized
+                    ? 'relative w-24 sm:w-28 aspect-video rounded-lg overflow-hidden bg-black shrink-0 shadow-sm'
+                    : 'sticky top-0 z-30 w-full bg-black pt-safe lg:static lg:rounded-b-2xl overflow-hidden shadow-md select-none'
             }
           >
             <div
@@ -2697,6 +2898,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
                       <VideoThumbnail
                         src={item.thumbnailUrl}
                         alt={title}
+                        videoId={item.id}
                         duration={item.duration}
                         className="w-full h-full"
                       />

@@ -29,6 +29,7 @@ import { ShortsPlayerView } from './components/ShortsPlayerView.tsx';
 import { SubscriptionsView } from './components/SubscriptionsView.tsx';
 import { VideoCard, type ChannelNavigationTarget } from './components/VideoCard.tsx';
 import { VideoPlayerView } from './components/VideoPlayerView.tsx';
+import { VideoThumbnail } from './components/VideoThumbnail.tsx';
 import { useStatusBarTheme } from './hooks/useStatusBarTheme.ts';
 import { useVoiceSearch, type VoiceSearchErrorCode } from './hooks/useVoiceSearch.ts';
 import {
@@ -69,6 +70,8 @@ import {
   recordWatchInterest,
 } from './lib/interestTracker.ts';
 import { startOfflineQueueAutoSync } from './lib/offlineQueue.ts';
+import { lockAppToPortrait } from './lib/orientationLock.ts';
+import { clearWatchProgress } from './lib/watchProgress.ts';
 import { CATEGORY_LABELS, formatCompactNumber, HOME_CATEGORY_CHIPS, t } from './lib/i18n.ts';
 import type {
   ChannelMetadata,
@@ -242,6 +245,23 @@ export default function App() {
   useEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
+
+  // Keep the app interface locked in portrait mode whenever not watching an expanded video
+  useEffect(() => {
+    if (isFullWatchOpen) return;
+    lockAppToPortrait();
+    const enforcePortrait = () => {
+      if (!document.hidden) {
+        lockAppToPortrait();
+      }
+    };
+    window.addEventListener('orientationchange', enforcePortrait);
+    document.addEventListener('visibilitychange', enforcePortrait);
+    return () => {
+      window.removeEventListener('orientationchange', enforcePortrait);
+      document.removeEventListener('visibilitychange', enforcePortrait);
+    };
+  }, [isFullWatchOpen, activeTab]);
 
   // Focus mobile search input when overlay opens
   useEffect(() => {
@@ -896,6 +916,7 @@ export default function App() {
     try {
       const updated = await removeWatchHistoryItem(clientUserKey, videoId);
       setWatchHistory(updated);
+      clearWatchProgress(videoId);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed removing history item', 'error');
     }
@@ -905,6 +926,7 @@ export default function App() {
     try {
       await clearWatchHistory(clientUserKey);
       setWatchHistory([]);
+      clearWatchProgress();
       notify(copy.toastDeleted, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed clearing history', 'error');
@@ -1684,19 +1706,13 @@ export default function App() {
                               }}
                               className="w-full px-3 py-1.5 flex items-center gap-3 text-left hover:bg-[#F2F2F2] dark:hover:bg-[#333333] transition-colors cursor-pointer"
                             >
-                              <div className="relative w-20 aspect-video rounded-md overflow-hidden bg-[#181818] shrink-0">
-                                <img
-                                  src={vid.thumbnailUrl}
-                                  alt={title}
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover"
-                                />
-                                {vid.duration && (
-                                  <span className="absolute bottom-0.5 right-0.5 px-1 py-0.2 rounded bg-black/80 text-[10px] font-mono-tabular text-white">
-                                    {vid.duration}
-                                  </span>
-                                )}
-                              </div>
+                              <VideoThumbnail
+                                src={vid.thumbnailUrl}
+                                alt={title}
+                                videoId={vid.id}
+                                duration={vid.duration}
+                                className="w-20 aspect-video rounded-md shrink-0"
+                              />
                               <div className="min-w-0 flex-1">
                                 <p className="text-xs sm:text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-1">
                                   {title}
@@ -1981,19 +1997,13 @@ export default function App() {
                         }}
                         className="w-full p-2 rounded-xl flex items-center gap-3 text-left hover:bg-[#F2F2F2] dark:hover:bg-[#272727] transition-colors cursor-pointer"
                       >
-                        <div className="relative w-24 aspect-video rounded-lg overflow-hidden bg-[#181818] shrink-0">
-                          <img
-                            src={vid.thumbnailUrl}
-                            alt={title}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                          {vid.duration && (
-                            <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/80 text-[10px] font-mono-tabular text-white">
-                              {vid.duration}
-                            </span>
-                          )}
-                        </div>
+                        <VideoThumbnail
+                          src={vid.thumbnailUrl}
+                          alt={title}
+                          videoId={vid.id}
+                          duration={vid.duration}
+                          className="w-24 aspect-video rounded-lg shrink-0"
+                        />
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <p className="text-xs font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug">
                             {title}
@@ -2091,7 +2101,11 @@ export default function App() {
         {/* Main Viewport */}
         <main
           className={`flex-1 min-w-0 transition-all duration-200 ${
-            activeVideo && playerMinimized ? 'pb-36 lg:pb-24' : 'pb-20 lg:pb-6'
+            !isFullWatchOpen && !activeChannelFilter && activeTab === 'shorts'
+              ? 'pb-0'
+              : activeVideo && playerMinimized
+                ? 'pb-36 lg:pb-24'
+                : 'pb-20 lg:pb-6'
           } ${
             isFullWatchOpen ? 'lg:pl-0' : sidebarExpanded ? 'lg:pl-56' : 'lg:pl-[72px]'
           }`}

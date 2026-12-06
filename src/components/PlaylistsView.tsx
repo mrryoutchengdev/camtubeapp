@@ -374,6 +374,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                           <VideoThumbnail
                             src={item.thumbnailUrl}
                             alt={item.title}
+                            videoId={item.videoId}
                             duration={item.duration}
                             className="w-full h-full"
                           />

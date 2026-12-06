@@ -1,15 +1,26 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Check,
+  ChevronUp,
   Clock,
-  Loader2,
+  Pause,
   Play,
   RefreshCw,
+  Repeat,
+  SkipForward,
   ThumbsDown,
   ThumbsUp,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
+import { fetchVideoDimensions } from '../lib/api.ts';
 import { formatCompactNumber, t } from '../lib/i18n.ts';
+import {
+  loadYouTubeIframeApi,
+  YTPlayerState,
+  type YTPlayerInstance,
+} from '../lib/youtubeIframeApi.ts';
 import type {
   Language,
   RatingState,
@@ -39,7 +50,650 @@ interface ShortsPlayerViewProps {
   onLoadMoreShorts?: () => Promise<void> | void;
 }
 
+interface ShortPlayerHandle {
+  activateImmediately: (muted: boolean) => void;
+  pauseImmediately: () => void;
+  togglePlayPause: () => void;
+  replayFromStart: (muted: boolean) => void;
+}
+
+interface ShortSlidePlayerProps {
+  video: YouTubeVideo;
+  displayTitle: string;
+  aspectRatio?: number;
+  isActive: boolean;
+  canPlay: boolean;
+  loopMode: boolean;
+  muted: boolean;
+  onRegisterHandle: (videoId: string, handle: ShortPlayerHandle | null) => void;
+  onVideoEnded: (videoId: string) => void;
+  onVideoError: (videoId: string) => void;
+  onResolvedChannelName?: (videoId: string, channelName: string) => void;
+  onRequestUnmuteFeedback?: () => void;
+}
+
 const PULL_THRESHOLD = 62;
+const PRELOAD_AHEAD_COUNT = 3;
+const PRELOAD_BEHIND_COUNT = 1;
+const DEFAULT_SHORT_ASPECT_RATIO = 9 / 16;
+const COVER_OVERSCAN = 1.02;
+
+function computeCoverFrameSize(
+  containerWidth: number,
+  containerHeight: number,
+  videoRatio: number
+): { width: number; height: number } | null {
+  if (containerWidth <= 0 || containerHeight <= 0) return null;
+  const safeVideoRatio =
+    Number.isFinite(videoRatio) && videoRatio > 0.2 && videoRatio < 4
+      ? videoRatio
+      : DEFAULT_SHORT_ASPECT_RATIO;
+  const containerRatio = containerWidth / containerHeight;
+
+  // Portrait mobile screens: sizing width to at least 16:9 of overscanned height lets YouTube
+  // fill 100% of the viewport cleanly for 9:16, 4:5, 1:1, and 16:9 Shorts with zero side/top bars.
+  if (containerRatio <= DEFAULT_SHORT_ASPECT_RATIO) {
+    const height = Math.ceil(containerHeight * COVER_OVERSCAN);
+    const width = Math.ceil(
+      Math.max(containerWidth * COVER_OVERSCAN, height * Math.max(safeVideoRatio, 16 / 9))
+    );
+    return { width, height };
+  }
+
+  // Wider mobile, tablet, or desktop screens: scale to cover full width & height edge-to-edge
+  if (containerRatio > safeVideoRatio) {
+    const width = Math.ceil(containerWidth * COVER_OVERSCAN);
+    const height = Math.ceil(Math.max(containerHeight * COVER_OVERSCAN, width / safeVideoRatio));
+    return { width, height };
+  }
+
+  const height = Math.ceil(containerHeight * COVER_OVERSCAN);
+  const width = Math.ceil(Math.max(containerWidth * COVER_OVERSCAN, height * safeVideoRatio));
+  return { width, height };
+}
+const PLACEHOLDER_CHANNEL_NAME_RE =
+  /^(shorts|short\s*video|youtube|channel|creator|unknown)$/i;
+
+function isPlaceholderChannelName(value: string | undefined | null): boolean {
+  const cleaned = (value || '').trim();
+  return !cleaned || PLACEHOLDER_CHANNEL_NAME_RE.test(cleaned);
+}
+
+/**
+ * Persistent per-Short YouTube IFrame Player that stays mounted across the
+ * [activeIndex - 1 .. activeIndex + 3] preload window.
+ *
+ * - While upcoming (`!isActive`), silently pre-boots and pre-buffers the video
+ *   stream (muted) then pauses cleanly at 0s so the first frame and initial
+ *   media segments are already resident in memory.
+ * - The instant it becomes active (via swipe, Auto-Next, or clicking Next),
+ *   it starts playback immediately with zero reload delay and no spinner.
+ */
+const ShortSlidePlayer: React.FC<ShortSlidePlayerProps> = React.memo(
+  ({
+    video,
+    displayTitle,
+    aspectRatio,
+    isActive,
+    canPlay,
+    loopMode,
+    muted,
+    onRegisterHandle,
+    onVideoEnded,
+    onVideoError,
+    onResolvedChannelName,
+  }) => {
+    const stageBoxRef = useRef<HTMLDivElement | null>(null);
+    const hostRef = useRef<HTMLDivElement | null>(null);
+    const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+      width: 0,
+      height: 0,
+    });
+    const playerRef = useRef<YTPlayerInstance | null>(null);
+    const isReadyRef = useRef(false);
+    const isPrebufferedRef = useRef(false);
+    const isPrimingRef = useRef(false);
+    const endedDispatchedRef = useRef(false);
+    const userPausedRef = useRef(false);
+    const primeGuardTimerRef = useRef<number | null>(null);
+    const autoplayRetryTimerRef = useRef<number | null>(null);
+    const hudTimerRef = useRef<number | null>(null);
+
+    const isActiveRef = useRef(isActive);
+    const canPlayRef = useRef(canPlay);
+    const loopModeRef = useRef(loopMode);
+    const mutedRef = useRef(muted);
+    const onVideoEndedRef = useRef(onVideoEnded);
+    const onVideoErrorRef = useRef(onVideoError);
+    const onResolvedChannelNameRef = useRef(onResolvedChannelName);
+
+    isActiveRef.current = isActive;
+    canPlayRef.current = canPlay;
+    loopModeRef.current = loopMode;
+    mutedRef.current = muted;
+    onVideoEndedRef.current = onVideoEnded;
+    onVideoErrorRef.current = onVideoError;
+    onResolvedChannelNameRef.current = onResolvedChannelName;
+
+    const [frameReady, setFrameReady] = useState(false);
+    const [isPausedByUser, setIsPausedByUser] = useState(false);
+    const [playPauseHud, setPlayPauseHud] = useState<'play' | 'pause' | null>(null);
+
+    const flashHud = useCallback((kind: 'play' | 'pause') => {
+      setPlayPauseHud(kind);
+      if (hudTimerRef.current !== null) {
+        window.clearTimeout(hudTimerRef.current);
+      }
+      hudTimerRef.current = window.setTimeout(() => {
+        setPlayPauseHud(null);
+      }, 480);
+    }, []);
+
+    const clearTimers = useCallback(() => {
+      if (primeGuardTimerRef.current !== null) {
+        window.clearTimeout(primeGuardTimerRef.current);
+        primeGuardTimerRef.current = null;
+      }
+      if (autoplayRetryTimerRef.current !== null) {
+        window.clearTimeout(autoplayRetryTimerRef.current);
+        autoplayRetryTimerRef.current = null;
+      }
+    }, []);
+
+    const startActivePlayback = useCallback(
+      (player: YTPlayerInstance, shouldMute: boolean, seekToStart = true) => {
+        endedDispatchedRef.current = false;
+        userPausedRef.current = false;
+        isPrimingRef.current = false;
+        setIsPausedByUser(false);
+        clearTimers();
+
+        try {
+          if (shouldMute) {
+            player.mute();
+          } else {
+            player.unMute();
+            player.setVolume(100);
+          }
+          if (seekToStart) {
+            player.seekTo(0, true);
+          }
+          player.playVideo();
+        } catch {
+          // Ignore transient player API errors during mount
+        }
+
+        if (isPrebufferedRef.current) {
+          setFrameReady(true);
+        }
+
+        // Autoplay safeguard: if browser policy blocks unmuted autoplay on initial load,
+        // retry muted so the Short still begins playing immediately without stalling.
+        if (!shouldMute) {
+          autoplayRetryTimerRef.current = window.setTimeout(() => {
+            if (!isActiveRef.current || !canPlayRef.current || userPausedRef.current) return;
+            try {
+              const state = player.getPlayerState();
+              if (state !== YTPlayerState.PLAYING && state !== YTPlayerState.BUFFERING) {
+                player.mute();
+                player.playVideo();
+              }
+            } catch {
+              // Ignore
+            }
+          }, 750);
+        }
+      },
+      [clearTimers]
+    );
+
+    const pauseAndSilence = useCallback(
+      (player: YTPlayerInstance) => {
+        isPrimingRef.current = false;
+        clearTimers();
+        try {
+          player.mute();
+          player.pauseVideo();
+        } catch {
+          // Ignore
+        }
+      },
+      [clearTimers]
+    );
+
+    // Register imperative controls so Next button clicks can trigger playback synchronously
+    // inside the user gesture for zero-latency, unmuted instant switching.
+    useEffect(() => {
+      const handle: ShortPlayerHandle = {
+        activateImmediately: (shouldMute: boolean) => {
+          isActiveRef.current = true;
+          canPlayRef.current = true;
+          const player = playerRef.current;
+          if (player && isReadyRef.current) {
+            startActivePlayback(player, shouldMute, true);
+          }
+        },
+        pauseImmediately: () => {
+          isActiveRef.current = false;
+          const player = playerRef.current;
+          if (player && isReadyRef.current) {
+            pauseAndSilence(player);
+          }
+        },
+        togglePlayPause: () => {
+          const player = playerRef.current;
+          if (!player || !isReadyRef.current) return;
+          try {
+            const state = player.getPlayerState();
+            if (state === YTPlayerState.PLAYING || state === YTPlayerState.BUFFERING) {
+              userPausedRef.current = true;
+              setIsPausedByUser(true);
+              player.pauseVideo();
+              flashHud('pause');
+            } else {
+              userPausedRef.current = false;
+              setIsPausedByUser(false);
+              if (mutedRef.current) {
+                player.mute();
+              } else {
+                player.unMute();
+              }
+              player.playVideo();
+              flashHud('play');
+            }
+          } catch {
+            // Ignore
+          }
+        },
+        replayFromStart: (shouldMute: boolean) => {
+          const player = playerRef.current;
+          if (player && isReadyRef.current) {
+            startActivePlayback(player, shouldMute, true);
+          }
+        },
+      };
+      onRegisterHandle(video.id, handle);
+      return () => {
+        onRegisterHandle(video.id, null);
+      };
+    }, [flashHud, onRegisterHandle, pauseAndSilence, startActivePlayback, video.id]);
+
+    // Mount persistent YT.Player once per Short while inside the preload window
+    useEffect(() => {
+      let disposed = false;
+      const host = hostRef.current;
+      if (!host) return;
+
+      const mountEl = document.createElement('div');
+      mountEl.className = 'w-full h-full';
+      host.innerHTML = '';
+      host.appendChild(mountEl);
+
+      loadYouTubeIframeApi()
+        .then((YT) => {
+          if (disposed || !hostRef.current) return;
+
+          const startActive = isActiveRef.current && canPlayRef.current;
+
+          const player = new YT.Player(mountEl, {
+            videoId: video.id,
+            host: 'https://www.youtube-nocookie.com',
+            width: '100%',
+            height: '100%',
+            playerVars: {
+              autoplay: startActive ? 1 : 0,
+              mute: startActive && !mutedRef.current ? 0 : 1,
+              controls: 0,
+              modestbranding: 1,
+              playsinline: 1,
+              rel: 0,
+              iv_load_policy: 3,
+              fs: 0,
+              disablekb: 1,
+              cc_load_policy: 0,
+              enablejsapi: 1,
+              loop: 0,
+              origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+            },
+            events: {
+              onReady: ({ target }) => {
+                if (disposed) return;
+                playerRef.current = target;
+                isReadyRef.current = true;
+
+                // Report authentic creator/channel name directly from YouTube player metadata
+                try {
+                  const author = target.getVideoData?.()?.author?.trim();
+                  if (author && !isPlaceholderChannelName(author)) {
+                    onResolvedChannelNameRef.current?.(video.id, author);
+                  }
+                } catch {
+                  // Ignore metadata read errors
+                }
+
+                // Ensure embedded iframe fills frame cleanly and never captures native clicks
+                try {
+                  const iframe = target.getIframe?.();
+                  if (iframe) {
+                    iframe.setAttribute('tabindex', '-1');
+                    iframe.style.width = '100%';
+                    iframe.style.height = '100%';
+                    iframe.style.border = '0';
+                    iframe.style.pointerEvents = 'none';
+                  }
+                } catch {
+                  // Ignore iframe styling access issues
+                }
+
+                if (isActiveRef.current && canPlayRef.current) {
+                  startActivePlayback(target, mutedRef.current, false);
+                } else {
+                  // Background stream pre-buffering for upcoming Shorts:
+                  // Play muted briefly so manifest & initial video frames buffer, then pause at 0s.
+                  isPrimingRef.current = true;
+                  try {
+                    target.mute();
+                    target.playVideo();
+                  } catch {
+                    isPrimingRef.current = false;
+                  }
+                  primeGuardTimerRef.current = window.setTimeout(() => {
+                    if (disposed || isActiveRef.current) return;
+                    if (isPrimingRef.current) {
+                      isPrimingRef.current = false;
+                      isPrebufferedRef.current = true;
+                      setFrameReady(true);
+                      try {
+                        target.pauseVideo();
+                        target.seekTo(0, true);
+                      } catch {
+                        // Ignore
+                      }
+                    }
+                  }, 2200);
+                }
+              },
+              onStateChange: ({ data, target }) => {
+                if (disposed) return;
+
+                // Background pre-buffer completed: pause silently at 0s ready for instant playback
+                if (!isActiveRef.current) {
+                  if (data === YTPlayerState.PLAYING) {
+                    isPrimingRef.current = false;
+                    isPrebufferedRef.current = true;
+                    setFrameReady(true);
+                    if (primeGuardTimerRef.current !== null) {
+                      window.clearTimeout(primeGuardTimerRef.current);
+                      primeGuardTimerRef.current = null;
+                    }
+                    try {
+                      target.mute();
+                      target.pauseVideo();
+                      target.seekTo(0, true);
+                    } catch {
+                      // Ignore
+                    }
+                  }
+                  return;
+                }
+
+                // Active slide state handling
+                if (data === YTPlayerState.PLAYING) {
+                  isPrebufferedRef.current = true;
+                  endedDispatchedRef.current = false;
+                  setFrameReady(true);
+                  setIsPausedByUser(false);
+                  try {
+                    const author = target.getVideoData?.()?.author?.trim();
+                    if (author && !isPlaceholderChannelName(author)) {
+                      onResolvedChannelNameRef.current?.(video.id, author);
+                    }
+                  } catch {
+                    // Ignore metadata read errors
+                  }
+                } else if (data === YTPlayerState.ENDED) {
+                  if (loopModeRef.current) {
+                    // Loop mode enabled: restart seamlessly without flicker
+                    endedDispatchedRef.current = false;
+                    try {
+                      target.seekTo(0, true);
+                      target.playVideo();
+                    } catch {
+                      // Ignore
+                    }
+                  } else if (!endedDispatchedRef.current) {
+                    // Seamless Auto-Next when Short finishes
+                    endedDispatchedRef.current = true;
+                    onVideoEndedRef.current(video.id);
+                  }
+                }
+              },
+              onError: () => {
+                if (disposed) return;
+                if (isActiveRef.current && !endedDispatchedRef.current) {
+                  endedDispatchedRef.current = true;
+                  onVideoErrorRef.current(video.id);
+                }
+              },
+            },
+          });
+
+          playerRef.current = player;
+        })
+        .catch(() => {
+          // IFrame API unavailable; poster remains clean
+        });
+
+      return () => {
+        disposed = true;
+        clearTimers();
+        if (hudTimerRef.current !== null) {
+          window.clearTimeout(hudTimerRef.current);
+          hudTimerRef.current = null;
+        }
+        isReadyRef.current = false;
+        isPrebufferedRef.current = false;
+        isPrimingRef.current = false;
+        const p = playerRef.current;
+        playerRef.current = null;
+        if (p) {
+          try {
+            p.destroy();
+          } catch {
+            // Ignore cleanup errors
+          }
+        }
+      };
+    }, [clearTimers, startActivePlayback, video.id]);
+
+    // React to active / canPlay transitions on an already-mounted preloaded player
+    useEffect(() => {
+      const player = playerRef.current;
+      if (!player || !isReadyRef.current) return;
+
+      if (isActive && canPlay) {
+        try {
+          const state = player.getPlayerState();
+          // Avoid restarting if activateImmediately() already started playing on this tick
+          if (state !== YTPlayerState.PLAYING || player.isMuted() !== muted) {
+            startActivePlayback(player, muted, state !== YTPlayerState.PLAYING);
+          } else {
+            setFrameReady(true);
+          }
+        } catch {
+          startActivePlayback(player, muted, true);
+        }
+      } else {
+        pauseAndSilence(player);
+      }
+    }, [canPlay, isActive, muted, pauseAndSilence, startActivePlayback]);
+
+    // Sync mute toggle while active
+    useEffect(() => {
+      const player = playerRef.current;
+      if (!player || !isReadyRef.current || !isActive) return;
+      try {
+        if (muted) {
+          player.mute();
+        } else {
+          player.unMute();
+          player.setVolume(100);
+        }
+      } catch {
+        // Ignore
+      }
+    }, [isActive, muted]);
+
+    // Lightweight end-of-video watchdog for active slide (guards against missed YouTube ENDED events)
+    useEffect(() => {
+      if (!isActive || !canPlay) return;
+
+      let stuckAtEndCount = 0;
+      const timer = window.setInterval(() => {
+        const player = playerRef.current;
+        if (!player || !isReadyRef.current || userPausedRef.current) return;
+        try {
+          const state = player.getPlayerState();
+          const duration = player.getDuration();
+          const currentTime = player.getCurrentTime();
+          if (duration > 1 && currentTime >= duration - 0.16) {
+            if (state === YTPlayerState.ENDED) {
+              stuckAtEndCount += 2;
+            } else {
+              stuckAtEndCount += 1;
+            }
+            if (stuckAtEndCount >= 2) {
+              stuckAtEndCount = 0;
+              if (loopModeRef.current) {
+                player.seekTo(0, true);
+                player.playVideo();
+              } else if (!endedDispatchedRef.current) {
+                endedDispatchedRef.current = true;
+                onVideoEndedRef.current(video.id);
+              }
+            }
+          } else {
+            stuckAtEndCount = 0;
+          }
+        } catch {
+          // Ignore polling error
+        }
+      }, 280);
+
+      return () => window.clearInterval(timer);
+    }, [canPlay, isActive, video.id]);
+
+    const handleSurfaceClick = () => {
+      if (!isActive || !canPlay) return;
+      const player = playerRef.current;
+      if (!player || !isReadyRef.current) return;
+      try {
+        const state = player.getPlayerState();
+        if (state === YTPlayerState.PLAYING || state === YTPlayerState.BUFFERING) {
+          userPausedRef.current = true;
+          setIsPausedByUser(true);
+          player.pauseVideo();
+          flashHud('pause');
+        } else {
+          userPausedRef.current = false;
+          setIsPausedByUser(false);
+          if (mutedRef.current) {
+            player.mute();
+          } else {
+            player.unMute();
+          }
+          player.playVideo();
+          flashHud('play');
+        }
+      } catch {
+        // Ignore
+      }
+    };
+
+    // Measure slide container continuously so YouTube iframe always fills edge-to-edge (object-fit: cover)
+    useEffect(() => {
+      const box = stageBoxRef.current;
+      if (!box) return;
+
+      const updateSize = () => {
+        const rect = box.getBoundingClientRect();
+        const w = Math.round(rect.width);
+        const h = Math.round(rect.height);
+        setStageSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+      };
+
+      updateSize();
+
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(updateSize);
+        ro.observe(box);
+        return () => ro.disconnect();
+      }
+
+      window.addEventListener('resize', updateSize);
+      return () => window.removeEventListener('resize', updateSize);
+    }, []);
+
+    const showVideoLayer = frameReady && isActive && canPlay;
+    const coverDims = computeCoverFrameSize(
+      stageSize.width,
+      stageSize.height,
+      aspectRatio ?? DEFAULT_SHORT_ASPECT_RATIO
+    );
+
+    return (
+      <div
+        ref={stageBoxRef}
+        className="absolute inset-0 overflow-hidden bg-black"
+      >
+        {/* Persistent YT.Player host scaled to cover 100% width & height without black side bars */}
+        <div
+          ref={hostRef}
+          style={
+            coverDims
+              ? { width: `${coverDims.width}px`, height: `${coverDims.height}px` }
+              : undefined
+          }
+          className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 min-w-full min-h-full pointer-events-none select-none transition-opacity duration-150 ${
+            showVideoLayer ? 'opacity-100 visible' : 'opacity-0 invisible'
+          }`}
+        />
+
+        {/* Crisp edge-to-edge poster thumbnail (object-cover, no loading spinner) */}
+        {!showVideoLayer && (
+          <div className="absolute inset-0 z-[4] bg-black pointer-events-none">
+            <img
+              src={video.thumbnailUrl}
+              alt={displayTitle}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover opacity-95"
+            />
+          </div>
+        )}
+
+        {/* Interactive tap shield: toggles Play/Pause while blocking native YouTube link popouts */}
+        <button
+          type="button"
+          onClick={handleSurfaceClick}
+          aria-label={isPausedByUser ? 'Play Short' : 'Pause Short'}
+          className="absolute inset-0 z-[5] bg-transparent cursor-pointer focus:outline-none"
+        >
+          {(playPauseHud || isPausedByUser) && isActive && canPlay && (
+            <span className="pointer-events-none inline-flex items-center justify-center w-16 h-16 rounded-full bg-black/55 backdrop-blur-sm text-white shadow-lg transition-opacity">
+              {playPauseHud === 'play' ? (
+                <Play className="w-7 h-7 fill-current ml-0.5" />
+              ) : (
+                <Pause className="w-7 h-7 fill-current" />
+              )}
+            </span>
+          )}
+        </button>
+      </div>
+    );
+  }
+);
+
+ShortSlidePlayer.displayName = 'ShortSlidePlayer';
 
 export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
   lang,
@@ -66,14 +720,53 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
     return idx >= 0 ? idx : 0;
   });
   const [manualPlayId, setManualPlayId] = useState<string | null>(initialVideoId ?? null);
+  const [loopMode, setLoopMode] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
   const [pullDistance, setPullDistance] = useState(0);
-  const [readyShortIds, setReadyShortIds] = useState<Record<string, boolean>>({});
+  const [resolvedChannelNames, setResolvedChannelNames] = useState<Record<string, string>>({});
+  const [resolvedAspectRatios, setResolvedAspectRatios] = useState<Record<string, number>>({});
+
+  const handleResolvedChannelName = useCallback((videoId: string, channelName: string) => {
+    const cleaned = channelName.trim();
+    if (!cleaned || isPlaceholderChannelName(cleaned)) return;
+    setResolvedChannelNames((prev) =>
+      prev[videoId] === cleaned ? prev : { ...prev, [videoId]: cleaned }
+    );
+  }, []);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const slideRefs = useRef<Array<HTMLElement | null>>([]);
+  const playerHandlesRef = useRef<Map<string, ShortPlayerHandle>>(new Map());
+  const prefetchedMetaIdsRef = useRef<Set<string>>(new Set());
   const pullStartYRef = useRef<number | null>(null);
   const lastLoadTriggerKeyRef = useRef<string>('');
   const lastLoadAttemptAtRef = useRef<number>(0);
+  const programmaticScrollRef = useRef<{ targetIndex: number; expiresAt: number } | null>(null);
+  const pendingAdvanceAfterLoadRef = useRef(false);
+  const consecutiveErrorSkipRef = useRef(0);
+
+  const activeIndexRef = useRef(activeIndex);
+  const shortsRef = useRef(shorts);
+  const isMutedRef = useRef(isMuted);
+  activeIndexRef.current = activeIndex;
+  shortsRef.current = shorts;
+  isMutedRef.current = isMuted;
+
+  const registerPlayerHandle = useCallback(
+    (videoId: string, handle: ShortPlayerHandle | null) => {
+      if (handle) {
+        playerHandlesRef.current.set(videoId, handle);
+      } else {
+        playerHandlesRef.current.delete(videoId);
+      }
+    },
+    []
+  );
+
+  // Warm the YouTube IFrame API immediately when Shorts view opens
+  useEffect(() => {
+    void loadYouTubeIframeApi().catch(() => {});
+  }, []);
 
   // Scroll to initial Short when selected from the Home Shorts shelf or Search
   useEffect(() => {
@@ -82,6 +775,7 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
     if (idx >= 0) {
       setActiveIndex(idx);
       setManualPlayId(initialVideoId);
+      programmaticScrollRef.current = { targetIndex: idx, expiresAt: Date.now() + 500 };
       const target = slideRefs.current[idx];
       if (target) {
         target.scrollIntoView({ behavior: 'auto', block: 'start' });
@@ -89,14 +783,195 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
     }
   }, [initialVideoId, shorts]);
 
-  // Reset activeIndex safely if shorts refreshed
+  // Reset activeIndex safely if shorts refreshed to a shorter list
   useEffect(() => {
     if (shorts.length > 0 && activeIndex >= shorts.length) {
       setActiveIndex(0);
     }
   }, [activeIndex, shorts.length]);
 
-  // Track which vertical Short card is centered in viewport
+  // 1. Metadata & Asset Prefetching for the active Short and the next 2–3 Shorts in the queue
+  useEffect(() => {
+    if (shorts.length === 0) return;
+    let active = true;
+
+    const upcomingEnd = Math.min(shorts.length - 1, activeIndex + PRELOAD_AHEAD_COUNT);
+    for (let i = activeIndex; i <= upcomingEnd; i += 1) {
+      const targetShort = shorts[i];
+      if (!targetShort || prefetchedMetaIdsRef.current.has(targetShort.id)) continue;
+      prefetchedMetaIdsRef.current.add(targetShort.id);
+
+      // Prefetch poster thumbnail into browser image cache
+      if (targetShort.thumbnailUrl) {
+        const posterImg = new Image();
+        posterImg.referrerPolicy = 'no-referrer';
+        posterImg.src = targetShort.thumbnailUrl;
+      }
+
+      // Prefetch channel avatar into browser image cache
+      if (targetShort.channelAvatarUrl) {
+        const avatarImg = new Image();
+        avatarImg.referrerPolicy = 'no-referrer';
+        avatarImg.src = targetShort.channelAvatarUrl;
+      }
+
+      // Prefetch server video metadata cache (also resolves authentic creator channelTitle & aspect ratio)
+      void fetchVideoDimensions(targetShort.id, true)
+        .then((meta) => {
+          if (!active) return;
+          if (meta.channelTitle && !isPlaceholderChannelName(meta.channelTitle)) {
+            handleResolvedChannelName(targetShort.id, meta.channelTitle);
+          }
+          // Only override default 9:16 ratio when oEmbed explicitly confirms vertical dimensions
+          if (meta.isVertical && meta.aspectRatio > 0.25 && meta.aspectRatio < 0.95) {
+            setResolvedAspectRatios((prev) =>
+              prev[targetShort.id] === meta.aspectRatio
+                ? prev
+                : { ...prev, [targetShort.id]: meta.aspectRatio }
+            );
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [activeIndex, handleResolvedChannelName, shorts]);
+
+  // Instant switch helper shared by Auto-Next, Next button, Previous button, and keyboard navigation
+  const switchToShortIndex = useCallback(
+    (targetIdx: number, behavior: ScrollBehavior = 'smooth') => {
+      const list = shortsRef.current;
+      if (list.length === 0) return;
+      const clampedIdx = Math.max(0, Math.min(list.length - 1, targetIdx));
+      const prevShort = list[activeIndexRef.current];
+      const nextShort = list[clampedIdx];
+      if (!nextShort) return;
+
+      // Immediately silence previous player and activate preloaded next player synchronously
+      if (prevShort && prevShort.id !== nextShort.id) {
+        playerHandlesRef.current.get(prevShort.id)?.pauseImmediately();
+      }
+      const nextHandle = playerHandlesRef.current.get(nextShort.id);
+      if (nextHandle) {
+        nextHandle.activateImmediately(isMutedRef.current);
+      }
+
+      programmaticScrollRef.current = {
+        targetIndex: clampedIdx,
+        expiresAt: Date.now() + 650,
+      };
+      setActiveIndex(clampedIdx);
+      setManualPlayId(nextShort.id);
+
+      const targetSlide = slideRefs.current[clampedIdx];
+      if (targetSlide) {
+        targetSlide.scrollIntoView({ behavior, block: 'start' });
+      }
+    },
+    []
+  );
+
+  // Always-active Next Short handler (instant switch to preloaded next Short)
+  const handleNextShort = useCallback(() => {
+    const list = shortsRef.current;
+    if (list.length === 0) return;
+
+    const currentIdx = activeIndexRef.current;
+    const nextIdx = currentIdx + 1;
+
+    if (nextIdx < list.length) {
+      consecutiveErrorSkipRef.current = 0;
+      switchToShortIndex(nextIdx, 'smooth');
+      return;
+    }
+
+    // At the end of currently loaded queue: proactively load more or seamlessly wrap
+    if (hasMore && onLoadMoreShorts) {
+      pendingAdvanceAfterLoadRef.current = true;
+      const prevLen = list.length;
+      void Promise.resolve(onLoadMoreShorts()).then(() => {
+        if (!pendingAdvanceAfterLoadRef.current) return;
+        const latest = shortsRef.current;
+        if (latest.length > prevLen && activeIndexRef.current + 1 < latest.length) {
+          pendingAdvanceAfterLoadRef.current = false;
+          switchToShortIndex(activeIndexRef.current + 1, 'smooth');
+        } else {
+          pendingAdvanceAfterLoadRef.current = false;
+          if (latest.length > 1) {
+            switchToShortIndex(0, 'smooth');
+          } else if (latest[0]) {
+            playerHandlesRef.current.get(latest[0].id)?.replayFromStart(isMutedRef.current);
+          }
+        }
+      });
+      return;
+    }
+
+    if (list.length > 1) {
+      switchToShortIndex(0, 'smooth');
+    } else {
+      const onlyShort = list[0];
+      if (onlyShort) {
+        playerHandlesRef.current.get(onlyShort.id)?.replayFromStart(isMutedRef.current);
+      }
+      if (onRefreshShorts && !refreshing) {
+        void onRefreshShorts();
+      }
+    }
+  }, [hasMore, onLoadMoreShorts, onRefreshShorts, refreshing, switchToShortIndex]);
+
+  const handlePrevShort = useCallback(() => {
+    const currentIdx = activeIndexRef.current;
+    if (currentIdx > 0) {
+      switchToShortIndex(currentIdx - 1, 'smooth');
+    } else {
+      const currentShort = shortsRef.current[0];
+      if (currentShort) {
+        playerHandlesRef.current.get(currentShort.id)?.replayFromStart(isMutedRef.current);
+      }
+    }
+  }, [switchToShortIndex]);
+
+  // If user or Auto-Next hit the end while a fresh page was loading, jump immediately once loaded
+  useEffect(() => {
+    if (!pendingAdvanceAfterLoadRef.current) return;
+    if (activeIndexRef.current + 1 < shorts.length) {
+      pendingAdvanceAfterLoadRef.current = false;
+      switchToShortIndex(activeIndexRef.current + 1, 'smooth');
+    }
+  }, [shorts.length, switchToShortIndex]);
+
+  // Seamless Auto-Next callback when the active Short finishes playing
+  const handleShortEnded = useCallback(
+    (endedVideoId: string) => {
+      const current = shortsRef.current[activeIndexRef.current];
+      if (!current || current.id !== endedVideoId) return;
+      consecutiveErrorSkipRef.current = 0;
+      handleNextShort();
+    },
+    [handleNextShort]
+  );
+
+  // Auto-skip unplayable/restricted Short without stalling the feed
+  const handleShortError = useCallback(
+    (failedVideoId: string) => {
+      const current = shortsRef.current[activeIndexRef.current];
+      if (!current || current.id !== failedVideoId) return;
+      if (consecutiveErrorSkipRef.current >= 3) return;
+      consecutiveErrorSkipRef.current += 1;
+      window.setTimeout(() => {
+        const stillCurrent = shortsRef.current[activeIndexRef.current];
+        if (stillCurrent?.id === failedVideoId) {
+          handleNextShort();
+        }
+      }, 350);
+    },
+    [handleNextShort]
+  );
+
+  // Track which vertical Short card is centered in viewport during manual swipes/scrolls
   useEffect(() => {
     const root = containerRef.current;
     if (!root || shorts.length === 0) return;
@@ -106,8 +981,29 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
         for (const entry of entries) {
           if (entry.isIntersecting && entry.intersectionRatio >= 0.65) {
             const idx = Number(entry.target.getAttribute('data-short-index'));
-            if (!Number.isNaN(idx)) {
+            if (Number.isNaN(idx)) continue;
+
+            const lock = programmaticScrollRef.current;
+            if (lock) {
+              if (idx === lock.targetIndex) {
+                programmaticScrollRef.current = null;
+              } else if (Date.now() < lock.expiresAt) {
+                continue;
+              } else {
+                programmaticScrollRef.current = null;
+              }
+            }
+
+            if (idx !== activeIndexRef.current) {
+              const prevShort = shortsRef.current[activeIndexRef.current];
+              const nextShort = shortsRef.current[idx];
+              if (prevShort && nextShort && prevShort.id !== nextShort.id) {
+                playerHandlesRef.current.get(prevShort.id)?.pauseImmediately();
+              }
               setActiveIndex(idx);
+              if (nextShort) {
+                setManualPlayId(nextShort.id);
+              }
             }
           }
         }
@@ -122,12 +1018,46 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
     return () => observer.disconnect();
   }, [shorts]);
 
-  // Seamless Infinite Scroll: keep Shorts buffer stocked continuously (never stop after 1-2 items)
+  // Keyboard shortcuts for instant desktop Shorts navigation (ArrowDown, ArrowUp, Space, L)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+        e.preventDefault();
+        handleNextShort();
+      } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+        e.preventDefault();
+        handlePrevShort();
+      } else if (e.key === ' ' || e.code === 'Space') {
+        e.preventDefault();
+        const activeShort = shortsRef.current[activeIndexRef.current];
+        if (activeShort) {
+          playerHandlesRef.current.get(activeShort.id)?.togglePlayPause();
+        }
+      } else if (e.key === 'l' || e.key === 'L') {
+        setLoopMode((prev) => !prev);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNextShort, handlePrevShort]);
+
+  // Seamless Infinite Scroll: keep Shorts buffer well-stocked ahead of the 3-video preload window
   useEffect(() => {
     if (!hasMore || loadingMore || refreshing || !onLoadMoreShorts) return;
     if (shorts.length === 0) return;
 
-    const needsMoreBuffer = shorts.length < 15 || activeIndex >= shorts.length - 5;
+    const needsMoreBuffer = shorts.length < 15 || activeIndex >= shorts.length - 8;
     if (!needsMoreBuffer) return;
 
     const triggerKey = `${shorts.length}:${activeIndex}`;
@@ -216,7 +1146,7 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
   }
 
   return (
-    <div className="relative w-full h-shorts-safe bg-black lg:bg-transparent">
+    <div className="relative w-full h-shorts-safe bg-black overflow-hidden p-0 m-0">
       {/* Pull-to-Refresh floating indicator */}
       {(pullDistance > 8 || refreshing) && (
         <div
@@ -242,19 +1172,31 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
         </div>
       )}
 
-      {/* Subtle Refresh Shorts action button (Desktop + quick mobile tap parity) */}
-      {onRefreshShorts && (
+      {/* Top-right Quick Actions (Mute/Unmute + Refresh Shorts) */}
+      <div className="absolute top-3 right-3 z-20 flex items-center gap-2">
         <button
           type="button"
-          onClick={handleRefreshButtonClick}
-          disabled={refreshing}
-          aria-label={copy.refreshShorts}
-          title={copy.refreshShorts}
-          className="absolute top-3 right-3 z-20 w-10 h-10 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center backdrop-blur-sm transition-colors cursor-pointer disabled:opacity-50"
+          onClick={() => setIsMuted((prev) => !prev)}
+          aria-label={isMuted ? 'Unmute Shorts' : 'Mute Shorts'}
+          title={isMuted ? 'Unmute' : 'Mute'}
+          className="w-10 h-10 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center backdrop-blur-sm transition-colors cursor-pointer"
         >
-          <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-[#FF0000]' : ''}`} />
+          {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
         </button>
-      )}
+
+        {onRefreshShorts && (
+          <button
+            type="button"
+            onClick={handleRefreshButtonClick}
+            disabled={refreshing}
+            aria-label={copy.refreshShorts}
+            title={copy.refreshShorts}
+            className="w-10 h-10 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center backdrop-blur-sm transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-[#FF0000]' : ''}`} />
+          </button>
+        )}
+      </div>
 
       <div
         ref={containerRef}
@@ -265,18 +1207,25 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
       >
         {shorts.map((video, idx) => {
           const isActive = idx === activeIndex;
-          const shouldEmbed = isActive && (!hasActiveMiniPlayer || manualPlayId === video.id);
+          const inPreloadWindow =
+            idx >= activeIndex - PRELOAD_BEHIND_COUNT &&
+            idx <= activeIndex + PRELOAD_AHEAD_COUNT;
+          const canPlay = !hasActiveMiniPlayer || manualPlayId === video.id;
           const rating = interactions[video.id]?.rating ?? 'none';
           const isSub = subscriptions.some((s) => s.channelId === video.channelId);
           const isWL = watchLater.some((w) => w.videoId === video.id);
           const displayTitle = lang === 'km' && video.titleKm ? video.titleKm : video.title;
+          const displayChannelTitle = !isPlaceholderChannelName(video.channelTitle)
+            ? video.channelTitle.trim()
+            : resolvedChannelNames[video.id] || '';
+          const enrichedVideo =
+            displayChannelTitle && displayChannelTitle !== video.channelTitle
+              ? { ...video, channelTitle: displayChannelTitle }
+              : video;
           const cleanSubCount =
             video.subscriberCount && video.subscriberCount.toLowerCase() !== 'youtube'
               ? `${video.subscriberCount} ${copy.subscribersSuffix}`
               : '';
-          const embedUrl = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(
-            video.id
-          )}?autoplay=1&mute=0&controls=0&modestbranding=1&playsinline=1&rel=0&iv_load_policy=3&fs=0&disablekb=1&showinfo=0&autohide=1&cc_load_policy=0&loop=1&playlist=${encodeURIComponent(video.id)}`;
 
           return (
             <section
@@ -285,67 +1234,60 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
                 slideRefs.current[idx] = el;
               }}
               data-short-index={idx}
-              className="snap-start h-full w-full flex items-center justify-center lg:py-4"
+              className="snap-start h-full w-full p-0 m-0"
             >
-              <div className="relative w-full h-full lg:h-full lg:w-auto lg:aspect-[9/16] lg:max-h-[calc(100dvh-6rem)] lg:rounded-2xl overflow-hidden bg-black shadow-2xl">
-                {/* Active Short iframe vs Poster Thumbnail (Uncropped original proportions + loading veil + shield hides YouTube controls/badges) */}
-                {shouldEmbed ? (
-                  <div className="absolute inset-0 flex items-center justify-center overflow-hidden bg-black">
-                    <iframe
-                      src={embedUrl}
-                      title={displayTitle}
-                      tabIndex={-1}
-                      onLoad={() => {
-                        window.setTimeout(() => {
-                          setReadyShortIds((prev) =>
-                            prev[video.id] ? prev : { ...prev, [video.id]: true }
-                          );
-                        }, 650);
-                      }}
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      className={`w-full h-full border-0 pointer-events-none select-none object-contain transition-opacity duration-200 ${
-                        readyShortIds[video.id] ? 'opacity-100 visible' : 'opacity-0 invisible'
-                      }`}
-                    />
-                    {/* Clean poster veil during initial iframe boot so native YouTube play button/title never flashes */}
-                    {!readyShortIds[video.id] && (
-                      <div className="absolute inset-0 z-[4] bg-black pointer-events-none flex items-center justify-center">
-                        <img
-                          src={video.thumbnailUrl}
-                          alt={displayTitle}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-contain opacity-90"
-                        />
-                      </div>
-                    )}
-                    {/* Non-interactive full-frame shield preventing any accidental native YouTube badge/link taps */}
-                    <div className="absolute inset-0 z-[5] bg-transparent" aria-hidden="true" />
-                  </div>
+              <div className="relative w-full h-full overflow-hidden bg-black p-0 m-0">
+                {/* Active & Next 3 Preloaded Shorts mount persistent YT.Player instances for zero-delay edge-to-edge playback */}
+                {inPreloadWindow ? (
+                  <ShortSlidePlayer
+                    video={enrichedVideo}
+                    displayTitle={displayTitle}
+                    aspectRatio={resolvedAspectRatios[video.id] ?? DEFAULT_SHORT_ASPECT_RATIO}
+                    isActive={isActive}
+                    canPlay={canPlay}
+                    loopMode={loopMode}
+                    muted={isMuted}
+                    onRegisterHandle={registerPlayerHandle}
+                    onVideoEnded={handleShortEnded}
+                    onVideoError={handleShortError}
+                    onResolvedChannelName={handleResolvedChannelName}
+                  />
                 ) : (
                   <button
                     type="button"
-                    onClick={() => {
-                      setActiveIndex(idx);
-                      setManualPlayId(video.id);
-                    }}
-                    className="w-full h-full relative cursor-pointer bg-black flex items-center justify-center"
+                    onClick={() => switchToShortIndex(idx, 'smooth')}
+                    className="w-full h-full relative cursor-pointer bg-black p-0 m-0"
                   >
                     <img
                       src={video.thumbnailUrl}
                       alt={displayTitle}
                       referrerPolicy="no-referrer"
-                      className="w-full h-full object-contain opacity-85"
+                      className="w-full h-full object-cover opacity-90"
                     />
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <div className="w-14 h-14 rounded-full bg-black/65 text-white flex items-center justify-center">
-                        <Play className="w-6 h-6 fill-current ml-0.5" />
-                      </div>
+                  </button>
+                )}
+
+                {/* Tap-to-play overlay only when paused behind an active Miniplayer */}
+                {isActive && !canPlay && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualPlayId(video.id);
+                      playerHandlesRef.current
+                        .get(video.id)
+                        ?.activateImmediately(isMutedRef.current);
+                    }}
+                    aria-label="Play Short"
+                    className="absolute inset-0 z-[8] flex items-center justify-center bg-black/25 cursor-pointer"
+                  >
+                    <div className="w-16 h-16 rounded-full bg-black/70 text-white flex items-center justify-center shadow-lg">
+                      <Play className="w-7 h-7 fill-current ml-0.5" />
                     </div>
                   </button>
                 )}
 
                 {/* Subtle bottom gradient for readable overlay */}
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-56 z-[6] bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
 
                 {/* Bottom-left Clickable Channel & Title Overlay */}
                 <div className="absolute bottom-4 left-3.5 right-18 z-10 space-y-2 text-white">
@@ -354,15 +1296,15 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
                       type="button"
                       onClick={() =>
                         onSelectChannel?.({
-                          channelId: video.channelId,
-                          channelTitle: video.channelTitle,
-                          channelAvatarUrl: video.channelAvatarUrl,
+                          channelId: enrichedVideo.channelId,
+                          channelTitle: displayChannelTitle || enrichedVideo.channelTitle,
+                          channelAvatarUrl: enrichedVideo.channelAvatarUrl,
                           subscriberCount:
-                            video.subscriberCount &&
-                            video.subscriberCount.toLowerCase() !== 'youtube'
-                              ? video.subscriberCount
+                            enrichedVideo.subscriberCount &&
+                            enrichedVideo.subscriberCount.toLowerCase() !== 'youtube'
+                              ? enrichedVideo.subscriberCount
                               : '',
-                          uploadsPlaylistId: video.uploadsPlaylistId,
+                          uploadsPlaylistId: enrichedVideo.uploadsPlaylistId,
                         })
                       }
                       className="flex items-center gap-2 min-w-0 text-left cursor-pointer hover:opacity-90"
@@ -371,18 +1313,22 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
                         {video.channelAvatarUrl ? (
                           <img
                             src={video.channelAvatarUrl}
-                            alt={video.channelTitle}
+                            alt={displayChannelTitle || displayTitle}
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          video.channelTitle.slice(0, 1).toUpperCase()
+                          (displayChannelTitle || displayTitle).slice(0, 1).toUpperCase()
                         )}
                       </div>
                       <div className="min-w-0">
-                        <span className="text-sm font-semibold truncate drop-shadow block">
-                          {video.channelTitle}
-                        </span>
+                        {displayChannelTitle ? (
+                          <span className="text-sm font-semibold truncate drop-shadow block">
+                            {displayChannelTitle}
+                          </span>
+                        ) : (
+                          <span className="block h-3.5 w-24 rounded bg-white/25 animate-pulse" />
+                        )}
                         {cleanSubCount && (
                           <span className="text-[11px] text-white/75 truncate block tabular-nums">
                             {cleanSubCount}
@@ -392,7 +1338,7 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void onToggleSubscribe(video)}
+                      onClick={() => void onToggleSubscribe(enrichedVideo)}
                       className={`inline-flex items-center gap-1.5 min-h-[34px] px-3.5 rounded-full text-xs font-semibold transition-colors shrink-0 cursor-pointer ${
                         isSub
                           ? 'bg-white/20 text-white backdrop-blur-sm hover:bg-white/30'
@@ -408,8 +1354,22 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
                   </p>
                 </div>
 
-                {/* Right-side Vertical Action Rail (Clean: Like, Dislike, Watch Later) */}
-                <div className="absolute bottom-5 right-2.5 z-10 flex flex-col items-center gap-4 text-white">
+                {/* Right-side Vertical Action Rail (Prev, Like, Dislike, Watch Later, Loop, Always-Active Next) */}
+                <div className="absolute bottom-5 right-2.5 z-10 flex flex-col items-center gap-3 text-white">
+                  {idx > 0 && (
+                    <button
+                      type="button"
+                      onClick={handlePrevShort}
+                      aria-label={copy.shortsPrev}
+                      title={copy.shortsPrev}
+                      className="flex flex-col items-center gap-0.5 cursor-pointer"
+                    >
+                      <span className="w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-sm transition-colors">
+                        <ChevronUp className="w-5 h-5" />
+                      </span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => void onRate(video, rating === 'like' ? 'none' : 'like')}
@@ -466,31 +1426,48 @@ export const ShortsPlayerView: React.FC<ShortsPlayerViewProps> = ({
                       {isWL ? copy.savedWatchLater : copy.watchLater}
                     </span>
                   </button>
+
+                  {/* Loop Mode Toggle (Auto-Next is active when Loop is OFF) */}
+                  <button
+                    type="button"
+                    onClick={() => setLoopMode((prev) => !prev)}
+                    aria-pressed={loopMode}
+                    aria-label={loopMode ? copy.shortsLoop : copy.shortsAutoNext}
+                    title={loopMode ? copy.shortsLoop : copy.shortsAutoNext}
+                    className="flex flex-col items-center gap-1 cursor-pointer"
+                  >
+                    <span
+                      className={`w-11 h-11 rounded-full flex items-center justify-center backdrop-blur-sm transition-colors ${
+                        loopMode
+                          ? 'bg-[#FF0000] text-white'
+                          : 'bg-black/50 hover:bg-black/70 text-white'
+                      }`}
+                    >
+                      <Repeat className="w-5 h-5" />
+                    </span>
+                    <span className="text-[11px] font-medium drop-shadow">
+                      {loopMode ? copy.shortsLoop : copy.shortsAutoNext}
+                    </span>
+                  </button>
+
+                  {/* Always-Active Next Short Button (triggers instant switch to preloaded next Short) */}
+                  <button
+                    type="button"
+                    onClick={handleNextShort}
+                    aria-label={copy.shortsNext}
+                    title={copy.shortsNext}
+                    className="flex flex-col items-center gap-1 cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <span className="w-11 h-11 rounded-full bg-white text-[#0F0F0F] hover:bg-white/90 flex items-center justify-center shadow-md transition-colors">
+                      <SkipForward className="w-5 h-5 fill-current" />
+                    </span>
+                    <span className="text-[11px] font-semibold drop-shadow">{copy.shortsNext}</span>
+                  </button>
                 </div>
               </div>
             </section>
           );
         })}
-
-        {/* Infinite Scroll Bottom Loading Indicator */}
-        {(loadingMore || hasMore) && (
-          <div className="snap-start h-24 w-full flex items-center justify-center gap-2 text-xs font-medium text-white/80">
-            {loadingMore ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin text-[#FF0000]" />
-                <span>{copy.loadingMoreShorts}</span>
-              </>
-            ) : onLoadMoreShorts ? (
-              <button
-                type="button"
-                onClick={() => void onLoadMoreShorts()}
-                className="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold cursor-pointer"
-              >
-                {copy.loadMoreVideos}
-              </button>
-            ) : null}
-          </div>
-        )}
       </div>
     </div>
   );

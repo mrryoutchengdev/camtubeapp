@@ -534,3 +534,386 @@ export async function handleYouTubeAudioStream(req: Request, res: Response): Pro
     }
   }
 }
+
+// ============================================================================
+// Progressive MP4 Video Download Stream Proxy (for Offline Local Device Storage)
+// ============================================================================
+
+interface ResolvedDownloadStream {
+  url: string;
+  mimeType: string;
+  mediaKind: 'video' | 'audio';
+  contentLength: number;
+  userAgent: string;
+  sourceOrigin: string;
+  expiresAt: number;
+}
+
+const DOWNLOAD_STREAM_CACHE = new Map<string, ResolvedDownloadStream>();
+const MAX_DOWNLOAD_BYTES = 160 * 1024 * 1024; // 160 MB safety cap
+
+interface ProgressiveFormatLike extends AdaptiveFormatLike {
+  videoOnly?: boolean;
+  quality?: string;
+  qualityLabel?: string;
+  height?: number;
+  audioChannels?: number;
+}
+
+function pickBestProgressiveVideoFormat(
+  formats: ProgressiveFormatLike[]
+): ProgressiveFormatLike | null {
+  const muxed = formats.filter((f) => {
+    if (typeof f.url !== 'string' || !f.url.startsWith('http')) return false;
+    if (f.videoOnly === true) return false;
+    const mime = (f.mimeType || f.type || '').toLowerCase();
+    return mime.includes('video/mp4') || mime.startsWith('video/');
+  });
+  if (muxed.length === 0) return null;
+
+  // Prefer itag 18 (360p H.264 + AAC progressive MP4 — universal playback & fast mobile storage)
+  const itag18 = muxed.find((f) => f.itag === 18);
+  if (itag18) return itag18;
+
+  // Next prefer 360p–720p MP4 progressive streams
+  const mp4Muxed = muxed
+    .filter((f) => (f.mimeType || f.type || '').toLowerCase().includes('video/mp4'))
+    .sort((a, b) => {
+      const ha = Number(a.height) || Number.parseInt(a.qualityLabel || a.quality || '0', 10) || 360;
+      const hb = Number(b.height) || Number.parseInt(b.qualityLabel || b.quality || '0', 10) || 360;
+      const scoreA = ha >= 360 && ha <= 720 ? 1000 - Math.abs(ha - 480) : 500 - Math.abs(ha - 480);
+      const scoreB = hb >= 360 && hb <= 720 ? 1000 - Math.abs(hb - 480) : 500 - Math.abs(hb - 480);
+      return scoreB - scoreA;
+    });
+  return mp4Muxed[0] ?? muxed[0] ?? null;
+}
+
+async function resolveDownloadViaPiped(videoId: string): Promise<ResolvedDownloadStream | null> {
+  const pool = rotateInstances(await getPipedPool(), pipedRotationCursor++);
+  for (const base of pool.slice(0, 6)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const res = await fetch(`${base}/streams/${encodeURIComponent(videoId)}`, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CamTube/1.0)' },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        markInstanceFailed(base);
+        continue;
+      }
+      const data = (await res.json()) as {
+        livestream?: boolean;
+        videoStreams?: ProgressiveFormatLike[];
+      };
+      if (data?.livestream) return null;
+      const chosen = pickBestProgressiveVideoFormat(data?.videoStreams ?? []);
+      if (chosen?.url) {
+        markInstanceHealthy(base);
+        return {
+          url: chosen.url,
+          mimeType: (chosen.mimeType || 'video/mp4').split(';')[0].trim() || 'video/mp4',
+          mediaKind: 'video',
+          contentLength: Number(chosen.contentLength) || 0,
+          userAgent: 'Mozilla/5.0 (compatible; CamTube/1.0)',
+          sourceOrigin: base,
+          expiresAt: computeStreamExpiry(chosen.url),
+        };
+      }
+    } catch {
+      markInstanceFailed(base);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+async function resolveDownloadViaInvidious(videoId: string): Promise<ResolvedDownloadStream | null> {
+  const pool = rotateInstances(await getInvidiousPool(), invidiousRotationCursor++);
+  for (const base of pool.slice(0, 6)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const res = await fetch(`${base}/api/v1/videos/${encodeURIComponent(videoId)}`, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CamTube/1.0)' },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        markInstanceFailed(base);
+        continue;
+      }
+      const data = (await res.json()) as {
+        liveNow?: boolean;
+        formatStreams?: ProgressiveFormatLike[];
+      };
+      if (data?.liveNow) return null;
+      const chosen = pickBestProgressiveVideoFormat(data?.formatStreams ?? []);
+      if (chosen?.url) {
+        markInstanceHealthy(base);
+        return {
+          url: chosen.url,
+          mimeType: (chosen.mimeType || chosen.type || 'video/mp4').split(';')[0].trim() || 'video/mp4',
+          mediaKind: 'video',
+          contentLength: Number.parseInt(String(chosen.contentLength ?? '0'), 10) || 0,
+          userAgent: 'Mozilla/5.0 (compatible; CamTube/1.0)',
+          sourceOrigin: base,
+          expiresAt: computeStreamExpiry(chosen.url),
+        };
+      }
+    } catch {
+      markInstanceFailed(base);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+async function resolveDownloadViaInnertube(videoId: string): Promise<ResolvedDownloadStream | null> {
+  const clients = [
+    {
+      ua: ANDROID_VR_UA,
+      headers: { 'X-YouTube-Client-Name': '28', 'X-YouTube-Client-Version': '1.56.21' },
+      client: {
+        clientName: 'ANDROID_VR',
+        clientVersion: '1.56.21',
+        deviceMake: 'Oculus',
+        deviceModel: 'Quest 3',
+        androidSdkVersion: 32,
+        hl: 'en',
+        gl: 'US',
+      },
+    },
+    {
+      ua: IOS_UA,
+      headers: { 'X-YouTube-Client-Name': '5', 'X-YouTube-Client-Version': '20.10.4' },
+      client: {
+        clientName: 'IOS',
+        clientVersion: '20.10.4',
+        deviceMake: 'Apple',
+        deviceModel: 'iPhone16,2',
+        osName: 'iPhone',
+        osVersion: '18.3.2.22D82',
+        hl: 'en',
+        gl: 'US',
+      },
+    },
+  ];
+
+  for (const cfg of clients) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': cfg.ua,
+          ...cfg.headers,
+        },
+        body: JSON.stringify({
+          videoId,
+          context: { client: cfg.client },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+
+      const data = (await res.json()) as {
+        playabilityStatus?: { status?: string };
+        streamingData?: { formats?: ProgressiveFormatLike[] };
+        videoDetails?: { isLiveContent?: boolean };
+      };
+      if (data?.videoDetails?.isLiveContent) return null;
+      if (data?.playabilityStatus?.status !== 'OK') continue;
+
+      const chosen = pickBestProgressiveVideoFormat(data?.streamingData?.formats ?? []);
+      if (!chosen?.url) continue;
+
+      return {
+        url: chosen.url,
+        mimeType: (chosen.mimeType || 'video/mp4').split(';')[0].trim() || 'video/mp4',
+        mediaKind: 'video',
+        contentLength: Number.parseInt(String(chosen.contentLength ?? '0'), 10) || 0,
+        userAgent: cfg.ua,
+        sourceOrigin: 'https://www.youtube.com',
+        expiresAt: computeStreamExpiry(chosen.url),
+      };
+    } catch {
+      // Try next client
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+export async function resolveYouTubeDownloadStream(
+  videoId: string,
+  forceRefresh = false
+): Promise<ResolvedDownloadStream | null> {
+  if (!forceRefresh) {
+    const cached = DOWNLOAD_STREAM_CACHE.get(videoId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached;
+    }
+  }
+
+  let resolved =
+    (await resolveDownloadViaInnertube(videoId)) ??
+    (await resolveDownloadViaPiped(videoId)) ??
+    (await resolveDownloadViaInvidious(videoId));
+
+  // Fallback to audio-only MP4 if progressive muxed MP4 is unavailable for this video
+  if (!resolved) {
+    const audioFallback = await resolveYouTubeAudioStream(videoId, forceRefresh);
+    if (audioFallback) {
+      resolved = {
+        url: audioFallback.url,
+        mimeType: audioFallback.mimeType,
+        mediaKind: 'audio',
+        contentLength: audioFallback.contentLength,
+        userAgent: audioFallback.userAgent,
+        sourceOrigin: audioFallback.sourceOrigin,
+        expiresAt: audioFallback.expiresAt,
+      };
+    }
+  }
+
+  if (resolved) {
+    if (DOWNLOAD_STREAM_CACHE.size > 200) {
+      const oldestKey = DOWNLOAD_STREAM_CACHE.keys().next().value;
+      if (oldestKey) DOWNLOAD_STREAM_CACHE.delete(oldestKey);
+    }
+    DOWNLOAD_STREAM_CACHE.set(videoId, resolved);
+  }
+
+  return resolved;
+}
+
+export async function handleYouTubeVideoDownload(req: Request, res: Response): Promise<void> {
+  setAudioCorsHeaders(res);
+  res.setHeader(
+    'Access-Control-Expose-Headers',
+    'Content-Range, Accept-Ranges, Content-Length, Content-Type, X-CamTube-Media-Kind, Content-Disposition'
+  );
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+
+  const videoId = req.params.videoId?.trim() || '';
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+    res.status(400).json({ error: 'Invalid videoId.' });
+    return;
+  }
+
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const asAttachment = req.query.attachment === '1' || req.query.attachment === 'true';
+  const rawTitle = typeof req.query.title === 'string' ? req.query.title : videoId;
+  const safeFileBase =
+    rawTitle
+      .replace(/[^\p{L}\p{N}\s_-]+/gu, '')
+      .trim()
+      .replace(/\s+/g, '_')
+      .slice(0, 64) || videoId;
+
+  let stream = await resolveYouTubeDownloadStream(videoId, forceRefresh);
+  if (!stream) {
+    res.status(404).json({ error: 'Offline download stream currently unavailable for this video.' });
+    return;
+  }
+
+  if (stream.contentLength > MAX_DOWNLOAD_BYTES) {
+    res.status(413).json({ error: 'Video exceeds the 160 MB offline download limit.' });
+    return;
+  }
+
+  const ext = stream.mediaKind === 'video' ? 'mp4' : 'm4a';
+  res.setHeader('X-CamTube-Media-Kind', stream.mediaKind);
+
+  if (req.method === 'HEAD') {
+    res.setHeader('Content-Type', stream.mimeType);
+    if (stream.contentLength > 0) {
+      res.setHeader('Content-Length', String(stream.contentLength));
+    }
+    res.status(200).end();
+    return;
+  }
+
+  const controller = new AbortController();
+  const abortOnClose = () => controller.abort();
+  req.on('close', abortOnClose);
+  const timer = setTimeout(() => controller.abort(), 90_000);
+
+  try {
+    let upstream = await fetch(stream.url, {
+      headers: { 'User-Agent': stream.userAgent },
+      signal: controller.signal,
+    });
+
+    if (upstream.status === 403 || upstream.status === 410) {
+      const refreshed = await resolveYouTubeDownloadStream(videoId, true);
+      if (refreshed) {
+        stream = refreshed;
+        upstream = await fetch(stream.url, {
+          headers: { 'User-Agent': stream.userAgent },
+          signal: controller.signal,
+        });
+      }
+    }
+
+    if (!upstream.ok || !upstream.body) {
+      res.status(502).json({ error: 'Upstream video download error.' });
+      return;
+    }
+
+    const upstreamLen = Number.parseInt(upstream.headers.get('content-length') || '0', 10) || stream.contentLength;
+    if (upstreamLen > MAX_DOWNLOAD_BYTES) {
+      controller.abort();
+      res.status(413).json({ error: 'Video exceeds the 160 MB offline download limit.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', upstream.headers.get('content-type') || stream.mimeType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-CamTube-Media-Kind', stream.mediaKind);
+    if (upstreamLen > 0) {
+      res.setHeader('Content-Length', String(upstreamLen));
+    }
+    if (asAttachment) {
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFileBase}.${ext}"`);
+    }
+
+    const reader = upstream.body.getReader();
+    let totalSent = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalSent += value.byteLength;
+        if (totalSent > MAX_DOWNLOAD_BYTES) {
+          controller.abort();
+          break;
+        }
+        if (!res.write(Buffer.from(value))) {
+          await new Promise<void>((resolve) => res.once('drain', resolve));
+        }
+      }
+    }
+    res.end();
+  } catch {
+    if (!res.headersSent) {
+      res.status(504).json({ error: 'Offline download request timed out.' });
+    } else {
+      res.end();
+    }
+  } finally {
+    clearTimeout(timer);
+    req.off('close', abortOnClose);
+  }
+}

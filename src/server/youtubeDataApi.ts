@@ -569,7 +569,7 @@ export async function fetchChannelUploadsViaDataApi(
   }
 
   // 2. Paginate the channel's complete uploads playlist (50 videos/page, 1 unit/page) without omitting Shorts or older uploads
-  const maxPages = Math.min(6, Math.max(1, options?.maxPages ?? 4));
+  const maxPages = Math.min(10, Math.max(1, options?.maxPages ?? 8));
   const videoIds: string[] = [];
   const seenIds = new Set<string>();
   let cursorToken: string | undefined = options?.pageToken;
@@ -737,3 +737,36 @@ export async function fetchPlaylistItemsViaDataApi(
   }
   return collected;
 }
+
+export async function fetchVideoChannelSnippetsViaDataApi(
+  videoIds: string[]
+): Promise<Map<string, { channelId: string; channelTitle: string }>> {
+  const result = new Map<string, { channelId: string; channelTitle: string }>();
+  if (!apiKeyManager.hasActiveKeys()) return result;
+
+  const unique = Array.from(
+    new Set(videoIds.filter((id) => /^[a-zA-Z0-9_-]{11}$/.test(id)))
+  );
+  if (unique.length === 0) return result;
+
+  for (let i = 0; i < unique.length; i += 50) {
+    const chunk = unique.slice(i, i + 50);
+    const res = await apiKeyManager.executeWithYouTubeApiKey<YouTubeVideosListResponse>('videos', {
+      part: 'snippet',
+      id: chunk.join(','),
+      maxResults: '50',
+    });
+    if (!res.ok || !Array.isArray(res.data.items)) continue;
+    for (const item of res.data.items) {
+      const vid = item.id?.trim();
+      const channelId = item.snippet?.channelId?.trim() || '';
+      const channelTitle = decodeHtmlEntities(item.snippet?.channelTitle || '').trim();
+      if (vid && channelTitle) {
+        result.set(vid, { channelId, channelTitle });
+      }
+    }
+  }
+
+  return result;
+}
+

@@ -187,6 +187,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <VideoThumbnail
                     src={item.thumbnailUrl}
                     alt={item.title}
+                    videoId={item.videoId}
                     duration={item.duration}
                     className="w-full aspect-video rounded-xl"
                   />
@@ -251,6 +252,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <VideoThumbnail
                     src={item.thumbnailUrl}
                     alt={item.title}
+                    videoId={item.videoId}
                     duration={item.duration}
                     className="w-full aspect-video rounded-xl"
                   />
@@ -303,6 +305,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <VideoThumbnail
                   src={video.thumbnailUrl}
                   alt={lang === 'km' && video.titleKm ? video.titleKm : video.title}
+                  videoId={video.id}
                   duration={video.duration}
                   className="w-full aspect-video rounded-xl"
                 />
@@ -438,7 +441,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
         </section>
 
-        {/* Unified Multi-Platform App Downloads (Android APK, PWA, Windows, Mac) */}
+        {/* Unified Multi-Platform App Downloads (PWA, Android APK, iOS IPA, Windows, Mac) */}
         <section className="rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] p-5 flex flex-col justify-between gap-4">
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
@@ -449,8 +452,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
             <p className="text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA] leading-relaxed">
               {lang === 'km'
-                ? 'ទាញយក និងដំឡើង CamTube លើគ្រប់ឧបករណ៍របស់អ្នក — កម្មវិធីវេប (PWA), Android OS APK, Windows និង Mac។'
-                : 'Download and install CamTube on all your devices — Web App (PWA), Android OS APK, Windows, and Mac.'}
+                ? 'ទាញយក និងដំឡើង CamTube លើគ្រប់ឧបករណ៍របស់អ្នក — កម្មវិធីវេប (PWA), Android OS APK, iOS IPA, Windows និង Mac។'
+                : 'Download and install CamTube on all your devices — Web App (PWA), Android OS APK, iOS IPA, Windows, and Mac.'}
             </p>
           </div>
 
