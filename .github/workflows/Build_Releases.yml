@@ -223,7 +223,7 @@ jobs:
             platform: win
             artifact_name: camtube-desktop-windows
             artifact_path: release-desktop/*.exe
-            build_cmd: npx electron-builder --win nsis --x64 --config.directories.output=release-desktop --publish never
+            build_cmd: npx electron-builder --win nsis --x64 --config.win.signAndEditExecutable=false --config.directories.output=release-desktop --publish never
           - os: macos-latest
             platform: mac
             artifact_name: camtube-desktop-macos
@@ -252,11 +252,16 @@ jobs:
       - name: Build web bundle for Desktop
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || env.DEFAULT_API_BASE_URL }}
-        run: npm run build
+        run: |
+          npm run build
+          test -f dist/index.html || (echo "Error: dist/index.html missing after vite build" && exit 1)
+          test -f public/icon.ico || (echo "Error: public/icon.ico missing" && exit 1)
+          ls -la dist
 
       - name: Package Desktop installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          WIN_CSC_LINK: ''
         run: ${{ matrix.build_cmd }}
 
       - name: Upload Desktop installer artifact

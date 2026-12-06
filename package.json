@@ -25,15 +25,19 @@
   "build": {
     "appId": "com.camtube.webapp",
     "productName": "CamTube",
+    "npmRebuild": false,
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
-      "electron/**/*"
+      "electron/**/*",
+      "!node_modules/**/*"
     ],
     "win": {
-      "icon": "public/favicon.ico",
+      "icon": "public/icon.ico",
+      "signAndEditExecutable": false,
+      "verifyUpdateCodeSignature": false,
       "target": [
         {
           "target": "nsis",
