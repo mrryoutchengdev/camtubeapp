@@ -28,7 +28,10 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         manifestFilename: 'manifest.json',
         includeAssets: [
-          'icon.svg',
+          'favicon.ico',
+          'favicon-16x16.png',
+          'favicon-32x32.png',
+          'logo.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -46,6 +49,16 @@ export default defineConfig(() => {
           orientation: 'portrait-primary',
           start_url: '/',
           scope: '/',
+          share_target: {
+            action: '/share-target',
+            method: 'GET',
+            enctype: 'application/x-www-form-urlencoded',
+            params: {
+              title: 'title',
+              text: 'text',
+              url: 'url',
+            },
+          },
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -70,6 +83,7 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//],
           cleanupOutdatedCaches: true,
           clientsClaim: true,

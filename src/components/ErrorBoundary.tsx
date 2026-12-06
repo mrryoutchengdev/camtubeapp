@@ -27,6 +27,18 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
       return (
         <div className="min-h-screen flex items-center justify-center bg-[#F8F9FA] dark:bg-[#0B0F17] p-6">
           <div className="max-w-md w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131924] p-6">
+            <div className="flex items-center gap-3 mb-3">
+              <img
+                src="/logo.png"
+                alt="CamTubeApp"
+                width={40}
+                height={40}
+                className="w-10 h-10 rounded-xl object-contain shrink-0"
+              />
+              <span className="text-base font-bold text-slate-900 dark:text-slate-100">
+                CamTubeApp
+              </span>
+            </div>
             <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
               មានបញ្ហាបច្ចេកទេស / Something went wrong
             </h2>

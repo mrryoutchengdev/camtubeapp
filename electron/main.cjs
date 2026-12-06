@@ -66,12 +66,17 @@ async function createMainWindow() {
     staticServer = await startStaticDistServer();
   }
 
+  const windowIconPath = fs.existsSync(path.join(DIST_DIR, 'pwa-512x512.png'))
+    ? path.join(DIST_DIR, 'pwa-512x512.png')
+    : path.resolve(__dirname, '..', 'public', 'pwa-512x512.png');
+
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
     minWidth: 420,
     minHeight: 600,
-    title: 'CamTube',
+    title: 'CamTubeApp',
+    icon: windowIconPath,
     backgroundColor: '#0F0F0F',
     autoHideMenuBar: true,
     webPreferences: {

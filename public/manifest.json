@@ -1,7 +1,8 @@
 {
   "id": "/",
-  "name": "CamTube",
-  "short_name": "CamTube",
+  "name": "CamTubeApp",
+  "short_name": "CamTubeApp",
+  "version": "0.0.1",
   "description": "CamTube — Video & Music Streaming App with Khmer & English support, Shorts, background audio playback, and playlists.",
   "theme_color": "#FF0000",
   "background_color": "#0F0F0F",
@@ -10,6 +11,16 @@
   "orientation": "portrait-primary",
   "start_url": "/",
   "scope": "/",
+  "share_target": {
+    "action": "/share-target",
+    "method": "GET",
+    "enctype": "application/x-www-form-urlencoded",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
   "icons": [
     {
       "src": "/pwa-192x192.png",

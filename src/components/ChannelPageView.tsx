@@ -33,12 +33,17 @@ interface ChannelPageViewProps {
   channelMeta: ChannelMetadata | null;
   videos: YouTubeVideo[];
   playlists: ChannelPlaylistItem[];
+  activeTab: ChannelContentTab;
+  sortOrder: ChannelSortOrder;
   loading: boolean;
   loadingMore: boolean;
+  backgroundLoading?: boolean;
   hasMore: boolean;
   isSubscribed: boolean;
   notificationsEnabled: boolean;
   watchLater: WatchLaterRecord[];
+  onTabChange: (tab: ChannelContentTab) => void;
+  onSortChange: (sort: ChannelSortOrder) => void;
   onBack: () => void;
   onRefresh: () => void;
   onLoadMore: () => void;
@@ -75,7 +80,6 @@ function sortChannelVideos(items: YouTubeVideo[], sortOrder: ChannelSortOrder): 
       return ta - tb;
     });
   }
-  // Latest (preserve API newest-first order when timestamps match)
   return copy.sort((a, b) => {
     const ta = Date.parse(a.publishedAt) || 0;
     const tb = Date.parse(b.publishedAt) || 0;
@@ -89,12 +93,17 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
   channelMeta,
   videos,
   playlists,
+  activeTab,
+  sortOrder,
   loading,
   loadingMore,
+  backgroundLoading = false,
   hasMore,
   isSubscribed,
   notificationsEnabled,
   watchLater,
+  onTabChange,
+  onSortChange,
   onBack,
   onRefresh,
   onLoadMore,
@@ -107,42 +116,71 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
   onShare,
 }) => {
   const copy = t(lang);
-  const [activeTab, setActiveTab] = useState<ChannelContentTab>('all');
-  const [sortOrder, setSortOrder] = useState<ChannelSortOrder>('latest');
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [bannerFailed, setBannerFailed] = useState(false);
   const [selectedPlaylist, setSelectedPlaylist] = useState<ChannelPlaylistItem | null>(null);
   const [playlistVideos, setPlaylistVideos] = useState<YouTubeVideo[]>([]);
   const [loadingPlaylist, setLoadingPlaylist] = useState(false);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreTriggeredRef = useRef(false);
 
-  // Reset tab & selected playlist when navigating to a different channel
+  // Reset image fallbacks & selected playlist when navigating to a different channel
   useEffect(() => {
-    setActiveTab('all');
-    setSortOrder('latest');
     setAvatarFailed(false);
     setBannerFailed(false);
     setSelectedPlaylist(null);
     setPlaylistVideos([]);
   }, [channelTarget.channelId]);
 
-  // Infinite scroll sentinel so all channel videos load seamlessly without omission
+  useEffect(() => {
+    loadMoreTriggeredRef.current = false;
+  }, [videos.length, activeTab, sortOrder, loadingMore]);
+
+  // Dual Infinite Scroll (IntersectionObserver + passive window scroll fallback) so ALL channel videos load seamlessly
   useEffect(() => {
     if (!hasMore || loading || loadingMore || activeTab === 'playlists') return;
     const node = sentinelRef.current;
-    if (!node || typeof IntersectionObserver === 'undefined') return;
+    if (!node) return;
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          onLoadMore();
-        }
-      },
-      { rootMargin: '600px 0px' }
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [activeTab, hasMore, loading, loadingMore, onLoadMore, videos.length]);
+    const triggerLoadMore = () => {
+      if (loadMoreTriggeredRef.current) return;
+      loadMoreTriggeredRef.current = true;
+      onLoadMore();
+    };
+
+    const observer =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              if (entries.some((e) => e.isIntersecting)) {
+                triggerLoadMore();
+              }
+            },
+            { rootMargin: '800px 0px' }
+          )
+        : null;
+    observer?.observe(node);
+
+    const checkScrollNearBottom = () => {
+      const el = sentinelRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.top <= window.innerHeight + 800) {
+        triggerLoadMore();
+      }
+    };
+
+    window.addEventListener('scroll', checkScrollNearBottom, { passive: true });
+    window.addEventListener('resize', checkScrollNearBottom, { passive: true });
+    const initialCheckTimer = window.setTimeout(checkScrollNearBottom, 150);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('scroll', checkScrollNearBottom);
+      window.removeEventListener('resize', checkScrollNearBottom);
+      window.clearTimeout(initialCheckTimer);
+    };
+  }, [activeTab, hasMore, loading, loadingMore, onLoadMore, sortOrder, videos.length]);
 
   const resolvedTitle = channelMeta?.channelTitle || channelTarget.channelTitle;
   const resolvedAvatar = channelMeta?.avatarUrl || channelTarget.channelAvatarUrl || '';
@@ -152,8 +190,8 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
     rawSubCount && rawSubCount.toLowerCase() !== 'youtube' ? rawSubCount : '';
   const totalVideoCount = Math.max(channelMeta?.totalVideoCount || 0, videos.length);
 
-  // Categorize ALL channel videos without dropping a single item
-  const { allVideos, longVideos, shortVideos, vlogVideos } = useMemo(() => {
+  // Categorize loaded items for playlist fallbacks without dropping items from server-paginated tabs
+  const { longVideos, shortVideos, vlogVideos } = useMemo(() => {
     const longs: YouTubeVideo[] = [];
     const shorts: YouTubeVideo[] = [];
     const vlogs: YouTubeVideo[] = [];
@@ -170,7 +208,6 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
     }
 
     return {
-      allVideos: videos,
       longVideos: longs,
       shortVideos: shorts,
       vlogVideos: vlogs,
@@ -181,13 +218,13 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
   const displayPlaylists = useMemo<ChannelPlaylistItem[]>(() => {
     if (playlists.length > 0) return playlists;
     const auto: ChannelPlaylistItem[] = [];
-    if (allVideos.length > 0) {
+    if (videos.length > 0) {
       auto.push({
         id: `auto_latest_${channelTarget.channelId}`,
         title: lang === 'km' ? 'វីដេអូទាំងអស់របស់ឆានែល' : 'All Channel Uploads',
-        thumbnailUrl: allVideos[0].thumbnailUrl,
-        videoCount: allVideos.length,
-        videos: sortChannelVideos(allVideos, 'latest'),
+        thumbnailUrl: videos[0].thumbnailUrl,
+        videoCount: totalVideoCount,
+        videos: sortChannelVideos(videos, 'latest'),
       });
     }
     if (longVideos.length > 0) {
@@ -218,16 +255,16 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
       });
     }
     return auto;
-  }, [allVideos, channelTarget.channelId, lang, longVideos, playlists, shortVideos, vlogVideos]);
+  }, [channelTarget.channelId, lang, longVideos, playlists, shortVideos, totalVideoCount, videos, vlogVideos]);
 
+  // Preserve exact server-paginated order (YouTube native Latest / Popular / Oldest) for every tab
   const activeVideoList = useMemo(() => {
-    let base: YouTubeVideo[] = [];
-    if (activeTab === 'all') base = allVideos;
-    else if (activeTab === 'long_videos') base = longVideos;
-    else if (activeTab === 'shorts') base = shortVideos;
-    else if (activeTab === 'vlogs') base = vlogVideos;
-    return sortChannelVideos(base, sortOrder);
-  }, [activeTab, allVideos, longVideos, shortVideos, sortOrder, vlogVideos]);
+    if (activeTab === 'long_videos') return longVideos;
+    if (activeTab === 'shorts') {
+      return shortVideos.length > 0 ? shortVideos : videos.map((v) => ({ ...v, isShort: true }));
+    }
+    return videos;
+  }, [activeTab, longVideos, shortVideos, videos]);
 
   const handleOpenPlaylist = async (pl: ChannelPlaylistItem) => {
     setSelectedPlaylist(pl);
@@ -249,40 +286,58 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
   const tabs: Array<{
     id: ChannelContentTab;
     label: string;
-    count: number;
+    badge: string | null;
     icon: React.ReactNode;
   }> = [
     {
       id: 'all',
       label: copy.channelTabAll,
-      count: allVideos.length,
+      badge: totalVideoCount > 0 ? totalVideoCount.toLocaleString() : null,
       icon: <Video className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'long_videos',
       label: copy.channelTabLongVideos,
-      count: longVideos.length,
+      badge:
+        !loading && (activeTab === 'long_videos' || (activeTab === 'all' && longVideos.length > 0))
+          ? `${(activeTab === 'long_videos' ? activeVideoList.length : longVideos.length).toLocaleString()}${hasMore ? '+' : ''}`
+          : null,
       icon: <Film className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'shorts',
       label: copy.channelTabShorts,
-      count: shortVideos.length,
+      badge:
+        !loading && (activeTab === 'shorts' || (activeTab === 'all' && shortVideos.length > 0))
+          ? `${(activeTab === 'shorts' ? activeVideoList.length : shortVideos.length).toLocaleString()}${hasMore ? '+' : ''}`
+          : null,
       icon: <Flame className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'vlogs',
       label: copy.channelTabVlogs,
-      count: vlogVideos.length,
+      badge:
+        !loading && (activeTab === 'vlogs' || (activeTab === 'all' && vlogVideos.length > 0))
+          ? `${(activeTab === 'vlogs' ? activeVideoList.length : vlogVideos.length).toLocaleString()}${hasMore ? '+' : ''}`
+          : null,
       icon: <Play className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'playlists',
       label: copy.channelTabPlaylists,
-      count: displayPlaylists.length,
+      badge: displayPlaylists.length > 0 ? displayPlaylists.length.toLocaleString() : null,
       icon: <ListVideo className="w-4 h-4 shrink-0" />,
     },
   ];
+
+  const loadedProgressLabel =
+    activeTab === 'all'
+      ? lang === 'km'
+        ? `បានផ្ទុក ${activeVideoList.length.toLocaleString()} / ${totalVideoCount.toLocaleString()}`
+        : `Loaded ${activeVideoList.length.toLocaleString()} / ${totalVideoCount.toLocaleString()}`
+      : lang === 'km'
+        ? `បានផ្ទុក ${activeVideoList.length.toLocaleString()}${hasMore ? '+' : ''}`
+        : `Loaded ${activeVideoList.length.toLocaleString()}${hasMore ? '+' : ''}`;
 
   return (
     <div className="min-h-screen bg-white dark:bg-[#0F0F0F] text-[#0F0F0F] dark:text-[#F1F1F1]">
@@ -354,7 +409,7 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
                   {resolvedTitle}
                 </h1>
 
-                {/* Clean Unboxed Metadata Row (Subscriber Count · Total Video Counter) */}
+                {/* Clean Unboxed Metadata Row (Subscriber Count · True Total Videos · Dynamic Loaded Progress) */}
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA] tabular-nums">
                   {resolvedSubscribers && (
                     <>
@@ -367,13 +422,14 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
                   <span className="font-medium text-[#0F0F0F] dark:text-[#E5E5E5]">
                     {totalVideoCount.toLocaleString()} {copy.videosCount}
                   </span>
-                  {!loading && videos.length > 0 && videos.length < totalVideoCount && (
+                  {!loading && activeTab !== 'playlists' && activeVideoList.length > 0 && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span>
-                        {lang === 'km'
-                          ? `បានផ្ទុក ${videos.length.toLocaleString()}`
-                          : `${videos.length.toLocaleString()} loaded`}
+                      <span className="inline-flex items-center gap-1.5">
+                        {(backgroundLoading || loadingMore) && (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FF0000] shrink-0" />
+                        )}
+                        <span>{loadedProgressLabel}</span>
                       </span>
                     </>
                   )}
@@ -448,7 +504,7 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
                     role="tab"
                     aria-selected={isActive}
                     onClick={() => {
-                      setActiveTab(tab.id);
+                      onTabChange(tab.id);
                       if (tab.id !== 'playlists') {
                         setSelectedPlaylist(null);
                       }
@@ -461,9 +517,11 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
                   >
                     {tab.icon}
                     <span>{tab.label}</span>
-                    <span className="text-xs font-medium opacity-70 tabular-nums">
-                      ({tab.count})
-                    </span>
+                    {tab.badge && (
+                      <span className="text-xs font-medium opacity-70 tabular-nums">
+                        ({tab.badge})
+                      </span>
+                    )}
                     {isActive && (
                       <span className="absolute bottom-0 inset-x-2 h-[2.5px] rounded-full bg-[#0F0F0F] dark:bg-white" />
                     )}
@@ -474,8 +532,8 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
           </div>
         </div>
 
-        {/* Sort Control Row (Latest / Popular / Oldest) for Video Tabs */}
-        {activeTab !== 'playlists' && !loading && activeVideoList.length > 0 && (
+        {/* Sort Control Row (Latest / Popular / Oldest) — triggers fresh paginated queries per tab & sort */}
+        {activeTab !== 'playlists' && (
           <div className="px-4 sm:px-6 pt-4 flex items-center justify-between gap-3 flex-wrap">
             <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F2F2F2] dark:bg-[#1E1E1E]">
               {(
@@ -488,8 +546,9 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => setSortOrder(opt.id)}
-                  className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  disabled={loading && sortOrder === opt.id}
+                  onClick={() => onSortChange(opt.id)}
+                  className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-70 ${
                     sortOrder === opt.id
                       ? 'bg-white dark:bg-[#303030] text-[#0F0F0F] dark:text-white shadow-xs'
                       : 'text-[#606060] dark:text-[#AAAAAA] hover:text-[#0F0F0F] dark:hover:text-white'
@@ -500,9 +559,16 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
               ))}
             </div>
 
-            <p className="text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums">
-              {activeVideoList.length.toLocaleString()} {copy.videosCount}
-            </p>
+            {!loading && (
+              <p className="inline-flex items-center gap-1.5 text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums">
+                {(backgroundLoading || loadingMore) && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FF0000] shrink-0" />
+                )}
+                <span>
+                  {loadedProgressLabel} {copy.videosCount}
+                </span>
+              </p>
+            )}
           </div>
         )}
 
@@ -702,19 +768,23 @@ export const ChannelPageView: React.FC<ChannelPageViewProps> = ({
 
           {/* Continuous Load More Sentinel & Button (ensures ALL channel videos can be loaded without omission) */}
           {!loading && activeTab !== 'playlists' && (hasMore || loadingMore) && (
-            <div ref={sentinelRef} className="pt-8 pb-4 flex items-center justify-center">
+            <div ref={sentinelRef} className="pt-8 pb-4 flex flex-col items-center justify-center gap-2">
               {loadingMore ? (
-                <div className="inline-flex items-center gap-2 text-xs font-medium text-[#606060] dark:text-[#AAAAAA]">
+                <div className="inline-flex items-center gap-2 text-xs font-medium text-[#606060] dark:text-[#AAAAAA] tabular-nums">
                   <Loader2 className="w-4 h-4 animate-spin text-[#FF0000]" />
-                  <span>{copy.loadingMoreVideos}</span>
+                  <span>
+                    {copy.loadingMoreVideos} ({loadedProgressLabel})
+                  </span>
                 </div>
               ) : (
                 <button
                   type="button"
                   onClick={onLoadMore}
-                  className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-full bg-[#F2F2F2] dark:bg-[#272727] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F] text-xs font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-full bg-[#F2F2F2] dark:bg-[#272727] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F] text-xs font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer tabular-nums"
                 >
-                  <span>{copy.channelLoadAllMore}</span>
+                  <span>
+                    {copy.channelLoadAllMore} ({loadedProgressLabel})
+                  </span>
                 </button>
               )}
             </div>

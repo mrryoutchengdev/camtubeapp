@@ -517,7 +517,7 @@ export async function searchVideosViaDataApi(options: {
 }
 
 export async function fetchChannelUploadsViaDataApi(
-  channelId: string,
+  rawChannelId: string,
   options?: { pageToken?: string; maxPages?: number }
 ): Promise<{
   channel: ChannelMetadata | null;
@@ -527,49 +527,69 @@ export async function fetchChannelUploadsViaDataApi(
   hasMore: boolean;
   keyMasked: string;
 } | null> {
-  if (!apiKeyManager.hasActiveKeys() || !/^UC[a-zA-Z0-9_-]{18,32}$/.test(channelId)) {
+  const trimmedId = rawChannelId.trim();
+  const isHandle = /^@[a-zA-Z0-9._-]{2,80}$/.test(trimmedId);
+  const isCanonicalUc = /^UC[a-zA-Z0-9_-]{18,32}$/.test(trimmedId);
+  if (!apiKeyManager.hasActiveKeys() || (!isCanonicalUc && !isHandle)) {
     return null;
   }
 
+  let channelId = trimmedId;
   let channelMeta: ChannelMetadata | null = null;
-  let uploadsPlaylistId = `UU${channelId.slice(2)}`;
+  let uploadsPlaylistId = isCanonicalUc ? `UU${trimmedId.slice(2)}` : '';
   let keyMasked = '';
 
-  // 1. Fetch authentic channel metadata (subscriber count, total video count, avatar, banner, uploads playlist ID)
-  const chRes = await apiKeyManager.executeWithYouTubeApiKey<YouTubeChannelsListResponse>(
-    'channels',
-    {
+  // 1. Fetch authentic channel metadata on page 1 (or resolve @handle to UC... & uploads playlist ID)
+  if (!options?.pageToken || isHandle) {
+    const chParams: Record<string, string> = {
       part: 'snippet,statistics,contentDetails,brandingSettings',
-      id: channelId,
       maxResults: '1',
+    };
+    if (isHandle) {
+      chParams.forHandle = trimmedId;
+    } else {
+      chParams.id = trimmedId;
     }
-  );
-  if (chRes.ok) {
-    keyMasked = chRes.maskedKey;
-    const ch = chRes.data.items?.[0];
-    if (ch) {
-      uploadsPlaylistId = ch.contentDetails?.relatedPlaylists?.uploads || uploadsPlaylistId;
-      channelMeta = {
-        channelId,
-        channelTitle: decodeHtmlEntities(ch.snippet?.title || 'Channel'),
-        avatarUrl:
-          ch.snippet?.thumbnails?.high?.url ||
-          ch.snippet?.thumbnails?.medium?.url ||
-          ch.snippet?.thumbnails?.default?.url ||
-          '',
-        bannerUrl: ch.brandingSettings?.image?.bannerExternalUrl || '',
-        subscriberCount: ch.statistics?.hiddenSubscriberCount
-          ? ''
-          : formatSubscriberCountCompact(ch.statistics?.subscriberCount),
-        totalVideoCount: Math.max(0, Number(ch.statistics?.videoCount || 0)),
-        description: decodeHtmlEntities(ch.snippet?.description || '').slice(0, 400),
-        uploadsPlaylistId,
-      };
+    const chRes = await apiKeyManager.executeWithYouTubeApiKey<YouTubeChannelsListResponse>(
+      'channels',
+      chParams
+    );
+    if (chRes.ok) {
+      keyMasked = chRes.maskedKey;
+      const ch = chRes.data.items?.[0];
+      if (ch) {
+        if (typeof ch.id === 'string' && /^UC[a-zA-Z0-9_-]{18,32}$/.test(ch.id)) {
+          channelId = ch.id;
+        }
+        uploadsPlaylistId =
+          ch.contentDetails?.relatedPlaylists?.uploads ||
+          (channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : uploadsPlaylistId);
+        channelMeta = {
+          channelId,
+          channelTitle: decodeHtmlEntities(ch.snippet?.title || 'Channel'),
+          avatarUrl:
+            ch.snippet?.thumbnails?.high?.url ||
+            ch.snippet?.thumbnails?.medium?.url ||
+            ch.snippet?.thumbnails?.default?.url ||
+            '',
+          bannerUrl: ch.brandingSettings?.image?.bannerExternalUrl || '',
+          subscriberCount: ch.statistics?.hiddenSubscriberCount
+            ? ''
+            : formatSubscriberCountCompact(ch.statistics?.subscriberCount),
+          totalVideoCount: Math.max(0, Number(ch.statistics?.videoCount || 0)),
+          description: decodeHtmlEntities(ch.snippet?.description || '').slice(0, 400),
+          uploadsPlaylistId,
+        };
+      }
     }
   }
 
-  // 2. Paginate the channel's complete uploads playlist (50 videos/page, 1 unit/page) without omitting Shorts or older uploads
-  const maxPages = Math.min(10, Math.max(1, options?.maxPages ?? 8));
+  if (!uploadsPlaylistId) {
+    return null;
+  }
+
+  // 2. Paginate the channel's complete uploads playlist (50 videos/page, 1 unit/page) for fast background & infinite scroll
+  const maxPages = Math.min(5, Math.max(1, options?.maxPages ?? 1));
   const videoIds: string[] = [];
   const seenIds = new Set<string>();
   let cursorToken: string | undefined = options?.pageToken;

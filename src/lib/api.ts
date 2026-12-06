@@ -1,5 +1,7 @@
 import type {
+  ChannelContentTab,
   ChannelFullResponse,
+  ChannelSortOrder,
   PlaylistItemRecord,
   PlaylistRecord,
   QuotaSummaryResponse,
@@ -144,6 +146,12 @@ const PUBLIC_YOUTUBE_SEARCH_INSTANCES: Array<{ type: 'piped' | 'invidious'; base
 ];
 
 const clientFeedMemoryCache = new Map<string, { expiresAt: number; payload: SearchResponse }>();
+const clientChannelPageCache = new Map<
+  string,
+  { expiresAt: number; payload: ChannelFullResponse }
+>();
+const CLIENT_CHANNEL_CACHE_TTL_MS = 10 * 60_000;
+const CLIENT_CHANNEL_CACHE_MAX_ENTRIES = 120;
 
 function normalizeBaseUrl(raw: string | undefined | null): string {
   if (!raw) return '';
@@ -194,6 +202,7 @@ export function resolveApiUrl(path: string): string {
  */
 export async function clearClientFeedCache(): Promise<void> {
   clientFeedMemoryCache.clear();
+  clientChannelPageCache.clear();
   if (typeof window === 'undefined' || !('caches' in window)) return;
   try {
     const cacheNames = await window.caches.keys();
@@ -1124,19 +1133,55 @@ export async function searchVideos(
   };
 }
 
+export function clearClientChannelCache(channelId?: string): void {
+  if (!channelId) {
+    clientChannelPageCache.clear();
+    return;
+  }
+  const prefix = `${channelId}|`;
+  for (const key of Array.from(clientChannelPageCache.keys())) {
+    if (key.startsWith(prefix)) {
+      clientChannelPageCache.delete(key);
+    }
+  }
+}
+
 export async function fetchChannelUploads(
   channelId: string,
-  options?: { channelTitle?: string; pageToken?: string; refresh?: boolean }
+  options?: {
+    channelTitle?: string;
+    pageToken?: string;
+    tab?: Exclude<ChannelContentTab, 'playlists'>;
+    sort?: ChannelSortOrder;
+    refresh?: boolean;
+  }
 ): Promise<ChannelFullResponse> {
-  const params = new URLSearchParams({ _t: String(Date.now()) });
+  const tab = options?.tab ?? 'all';
+  const sort = options?.sort ?? 'latest';
+  const cacheKey = `${channelId}|${tab}|${sort}|${options?.pageToken || 'p1'}`;
+
+  if (options?.refresh) {
+    clearClientChannelCache(channelId);
+  } else {
+    const cached = clientChannelPageCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ...cached.payload, cacheHit: true };
+    }
+  }
+
+  const params = new URLSearchParams({ tab, sort });
   if (options?.channelTitle) params.set('channelTitle', options.channelTitle);
   if (options?.pageToken) params.set('pageToken', options.pageToken);
-  if (options?.refresh) params.set('refresh', '1');
+  if (options?.refresh) {
+    params.set('refresh', '1');
+    params.set('_t', String(Date.now()));
+  }
 
   const remote = await fetchJsonOrNull<ChannelFullResponse>(
     `/api/youtube/channel/${encodeURIComponent(channelId)}/uploads?${params.toString()}`,
     {
-      cache: 'no-store',
+      cache: options?.refresh ? 'no-store' : 'default',
+      timeoutMs: 15000,
     }
   );
   if (remote && Array.isArray(remote.items)) {
@@ -1156,7 +1201,7 @@ export async function fetchChannelUploads(
         remote.channel?.uploadsPlaylistId ||
         (channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : channelId),
     };
-    return {
+    const normalized: ChannelFullResponse = {
       ...remote,
       channel: fallbackChannel,
       playlists: Array.isArray(remote.playlists) ? remote.playlists : [],
@@ -1164,31 +1209,64 @@ export async function fetchChannelUploads(
       hasMore: Boolean(remote.hasMore && remote.nextPageToken),
       totalFetched: remote.items.length,
     };
+    if (normalized.items.length > 0 || normalized.hasMore) {
+      if (clientChannelPageCache.size >= CLIENT_CHANNEL_CACHE_MAX_ENTRIES) {
+        const oldestKey = clientChannelPageCache.keys().next().value;
+        if (oldestKey) clientChannelPageCache.delete(oldestKey);
+      }
+      clientChannelPageCache.set(cacheKey, {
+        expiresAt: Date.now() + CLIENT_CHANNEL_CACHE_TTL_MS,
+        payload: normalized,
+      });
+    }
+    return normalized;
   }
 
-  // Live public channel search fallback when backend is unreachable
-  const liveChannelItems = await queryPublicYouTubeSearch(
-    options?.channelTitle || channelId,
-    'all'
-  );
+  // Only fall back to public live search on initial all/latest fetch when backend is unreachable
+  if (!options?.pageToken && tab === 'all' && sort === 'latest') {
+    const liveChannelItems = await queryPublicYouTubeSearch(
+      options?.channelTitle || channelId,
+      'all'
+    );
+    return {
+      channel: {
+        channelId,
+        channelTitle: liveChannelItems[0]?.channelTitle || options?.channelTitle || 'Channel',
+        avatarUrl: liveChannelItems[0]?.channelAvatarUrl || '',
+        bannerUrl: '',
+        subscriberCount: liveChannelItems[0]?.subscriberCount || '',
+        totalVideoCount: liveChannelItems.length,
+        description: '',
+        uploadsPlaylistId: channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : channelId,
+      },
+      items: liveChannelItems,
+      playlists: [],
+      nextPageToken: null,
+      hasMore: false,
+      totalFetched: liveChannelItems.length,
+      cacheHit: false,
+      cacheKey: `live:channel:${channelId}`,
+    };
+  }
+
   return {
     channel: {
       channelId,
-      channelTitle: liveChannelItems[0]?.channelTitle || options?.channelTitle || 'Channel',
-      avatarUrl: liveChannelItems[0]?.channelAvatarUrl || '',
+      channelTitle: options?.channelTitle || 'Channel',
+      avatarUrl: '',
       bannerUrl: '',
-      subscriberCount: liveChannelItems[0]?.subscriberCount || '',
-      totalVideoCount: liveChannelItems.length,
+      subscriberCount: '',
+      totalVideoCount: 0,
       description: '',
       uploadsPlaylistId: channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : channelId,
     },
-    items: liveChannelItems,
+    items: [],
     playlists: [],
     nextPageToken: null,
     hasMore: false,
-    totalFetched: liveChannelItems.length,
+    totalFetched: 0,
     cacheHit: false,
-    cacheKey: `live:channel:${channelId}`,
+    cacheKey: `empty:channel:${channelId}:${tab}:${sort}`,
   };
 }
 
@@ -1198,6 +1276,52 @@ export async function fetchYouTubePlaylistItems(playlistId: string): Promise<You
     { cache: 'no-store' }
   );
   return Array.isArray(remote?.items) ? remote.items : [];
+}
+
+export async function fetchVideoById(
+  videoId: string,
+  fallback?: { title?: string; isShort?: boolean }
+): Promise<YouTubeVideo> {
+  const cleanId = videoId.trim();
+  const instantFallback: YouTubeVideo = {
+    id: cleanId,
+    title: fallback?.title || 'Shared Video',
+    titleKm: fallback?.title || 'វីដេអូដែលបានចែករំលែក',
+    description: '',
+    descriptionKm: '',
+    channelId: 'UC_shared',
+    channelTitle: 'YouTube',
+    channelAvatarUrl: '',
+    uploadsPlaylistId: '',
+    subscriberCount: '',
+    thumbnailUrl: `https://i.ytimg.com/vi/${cleanId}/hqdefault.jpg`,
+    publishedAt: new Date().toISOString(),
+    duration: fallback?.isShort ? '0:45' : '0:00',
+    viewCount: 0,
+    likeCount: 0,
+    category: 'music',
+    madeForKids: false,
+    tags: [],
+    isShort: Boolean(fallback?.isShort),
+  };
+
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(cleanId)) {
+    return instantFallback;
+  }
+
+  const remote = await fetchJsonOrNull<{ items?: YouTubeVideo[] }>(
+    `/api/youtube/videos?ids=${encodeURIComponent(cleanId)}`,
+    { cache: 'no-store', timeoutMs: 7000 }
+  );
+  const found = Array.isArray(remote?.items) ? remote.items[0] : null;
+  if (found && found.id === cleanId) {
+    return {
+      ...found,
+      isShort: Boolean(fallback?.isShort || found.isShort),
+    };
+  }
+
+  return instantFallback;
 }
 
 export async function proxyVideoRating(

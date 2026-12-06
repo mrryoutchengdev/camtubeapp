@@ -59,11 +59,20 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
             <div className="w-full max-w-md rounded-2xl border border-[#E5E5E5] dark:border-[#3F3F3F] bg-white dark:bg-[#212121] p-6">
               <div className="flex items-center justify-between gap-4">
-                <h3 className="text-base font-semibold text-[#0F0F0F] dark:text-[#F1F1F1]">
-                  {lang === 'km'
-                    ? 'ដំឡើង CamTube លើទូរស័ព្ទ និងកុំព្យូទ័រ'
-                    : 'Install CamTube on Mobile & Desktop'}
-                </h3>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src="/logo.png"
+                    alt="CamTubeApp"
+                    width={32}
+                    height={32}
+                    className="w-8 h-8 rounded-lg object-contain shrink-0"
+                  />
+                  <h3 className="text-base font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] truncate">
+                    {lang === 'km'
+                      ? 'ដំឡើង CamTubeApp លើទូរស័ព្ទ និងកុំព្យូទ័រ'
+                      : 'Install CamTubeApp on Mobile & Desktop'}
+                  </h3>
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowGuideModal(false)}
@@ -167,9 +176,11 @@ export const IOSInstallBanner: React.FC<IOSInstallBannerProps> = ({
     >
       <div className="flex items-center gap-3">
         <img
-          src="/apple-touch-icon.png"
-          alt="CamTube"
-          className="w-10 h-10 rounded-xl shadow-xs shrink-0"
+          src="/logo.png"
+          alt="CamTubeApp"
+          width={40}
+          height={40}
+          className="w-10 h-10 rounded-xl object-contain shadow-xs shrink-0"
         />
         <div className="min-w-0 flex-1">
           <p className="text-xs sm:text-sm font-bold text-[#0F0F0F] dark:text-[#F1F1F1] truncate">

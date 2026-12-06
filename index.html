@@ -17,6 +17,7 @@
       content="CamTube — Cross-platform Web, PWA, Android & iOS video app with Khmer & English support, voice search, Shorts, offline actions queue, and background audio."
     />
     <meta property="og:type" content="website" />
+    <meta property="og:image" content="/pwa-512x512.png" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#FF0000" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0F0F0F" />
@@ -24,10 +25,12 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="CamTube" />
+    <meta name="apple-mobile-web-app-title" content="CamTubeApp" />
     <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -36,7 +39,21 @@
     />
   </head>
   <body class="bg-white text-[#0F0F0F] dark:bg-[#0F0F0F] dark:text-[#F1F1F1] antialiased selection:bg-[#FF0000]/20 selection:text-[#FF0000]">
-    <div id="root"></div>
+    <div id="root">
+      <div
+        id="camtube-initial-splash"
+        class="min-h-screen w-full flex flex-col items-center justify-center gap-4 bg-[#0F0F0F] text-white"
+      >
+        <img
+          src="/logo.png"
+          alt="CamTubeApp"
+          width="96"
+          height="96"
+          class="w-24 h-24 rounded-2xl shadow-2xl"
+        />
+        <span class="text-sm font-semibold tracking-wide text-white/80">CamTubeApp</span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

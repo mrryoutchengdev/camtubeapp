@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Clock,
   Edit3,
   FolderPlus,
+  History,
   Image as ImageIcon,
   ListVideo,
+  ThumbsUp,
   Trash2,
   Upload,
   X,
@@ -23,6 +26,9 @@ import type {
   PlaylistItemRecord,
   PlaylistRecord,
   VideoCategory,
+  VideoInteractionRecord,
+  WatchHistoryRecord,
+  WatchLaterRecord,
   YouTubeVideo,
 } from '../types.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
@@ -32,8 +38,15 @@ interface PlaylistsViewProps {
   lang: Language;
   userKey: string;
   playlists: PlaylistRecord[];
+  watchHistory: WatchHistoryRecord[];
+  watchLater: WatchLaterRecord[];
+  interactions: Record<string, VideoInteractionRecord>;
+  knownVideos: YouTubeVideo[];
   onRefreshLocalState: () => Promise<void>;
   onWatchVideo: (video: YouTubeVideo) => void;
+  onRemoveHistoryItem: (videoId: string) => void;
+  onClearHistory: () => void;
+  onRemoveWatchLater: (videoId: string) => void;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
 }
 
@@ -41,11 +54,87 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
   lang,
   userKey,
   playlists,
+  watchHistory,
+  watchLater,
+  interactions,
+  knownVideos,
   onRefreshLocalState,
   onWatchVideo,
+  onRemoveHistoryItem,
+  onClearHistory,
+  onRemoveWatchLater,
   onNotify,
 }) => {
   const copy = t(lang);
+
+  // Build Liked Videos list from persisted interactions, enriched with known metadata
+  const likedRecords = Object.values(interactions).filter((item) => item.rating === 'like');
+  const likedVideos: YouTubeVideo[] = likedRecords.map((rec) => {
+    const matched = knownVideos.find((v) => v.id === rec.videoId);
+    if (matched) return matched;
+    const matchedHistory = watchHistory.find((h) => h.videoId === rec.videoId);
+    const matchedWL = watchLater.find((w) => w.videoId === rec.videoId);
+    return {
+      id: rec.videoId,
+      title: rec.videoTitle || matchedHistory?.title || matchedWL?.title || 'Video',
+      titleKm: rec.videoTitle || matchedHistory?.title || matchedWL?.title || 'Video',
+      description: '',
+      descriptionKm: '',
+      channelId: rec.channelId || matchedHistory?.channelId || 'UC_unknown',
+      channelTitle: matchedHistory?.channelTitle || matchedWL?.channelTitle || 'CamTube',
+      channelAvatarUrl: `https://i.ytimg.com/vi/${rec.videoId}/default.jpg`,
+      uploadsPlaylistId: rec.channelId?.startsWith('UC')
+        ? `UU${rec.channelId.slice(2)}`
+        : rec.channelId || '',
+      subscriberCount: '',
+      thumbnailUrl:
+        matchedHistory?.thumbnailUrl ||
+        matchedWL?.thumbnailUrl ||
+        `https://i.ytimg.com/vi/${rec.videoId}/hqdefault.jpg`,
+      publishedAt: new Date().toISOString(),
+      duration: matchedHistory?.duration || matchedWL?.duration || '',
+      viewCount: 0,
+      likeCount: 1,
+      category: 'music',
+      madeForKids: false,
+      tags: [],
+    };
+  });
+
+  const toPlayableVideo = (item: {
+    videoId: string;
+    title: string;
+    channelId: string;
+    channelTitle: string;
+    thumbnailUrl: string;
+    duration: string;
+    timestamp: string;
+  }): YouTubeVideo => {
+    const matched = knownVideos.find((v) => v.id === item.videoId);
+    if (matched) return matched;
+    return {
+      id: item.videoId,
+      title: item.title,
+      titleKm: item.title,
+      description: '',
+      descriptionKm: '',
+      channelId: item.channelId,
+      channelTitle: item.channelTitle,
+      channelAvatarUrl: item.thumbnailUrl,
+      uploadsPlaylistId: item.channelId.startsWith('UC')
+        ? `UU${item.channelId.slice(2)}`
+        : item.channelId,
+      subscriberCount: '',
+      thumbnailUrl: item.thumbnailUrl,
+      publishedAt: item.timestamp,
+      duration: item.duration,
+      viewCount: 0,
+      likeCount: 0,
+      category: 'music',
+      madeForKids: false,
+      tags: [],
+    };
+  };
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [items, setItems] = useState<PlaylistItemRecord[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
@@ -225,15 +314,15 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
       </div>
 
       {playlists.length === 0 ? (
-        <div className="rounded-2xl border border-[#E5E5E5] dark:border-[#272727] bg-[#F2F2F2] dark:bg-[#181818] p-10 text-center space-y-4">
-          <ListVideo className="w-10 h-10 text-[#606060] dark:text-[#AAAAAA] mx-auto" />
-          <p className="text-sm text-[#606060] dark:text-[#AAAAAA] max-w-md mx-auto">
+        <div className="rounded-2xl border border-[#E5E5E5] dark:border-[#272727] bg-[#F2F2F2] dark:bg-[#181818] px-5 py-7 text-center space-y-3">
+          <ListVideo className="w-8 h-8 text-[#606060] dark:text-[#AAAAAA] mx-auto" />
+          <p className="text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA] max-w-md mx-auto">
             {copy.emptyPlaylists}
           </p>
           <button
             type="button"
             onClick={openCreateModal}
-            className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-full bg-[#0F0F0F] dark:bg-[#F1F1F1] text-white dark:text-[#0F0F0F] text-sm font-semibold cursor-pointer"
+            className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[#0F0F0F] dark:bg-[#F1F1F1] text-white dark:text-[#0F0F0F] text-xs sm:text-sm font-semibold cursor-pointer"
           >
             <FolderPlus className="w-4 h-4" />
             <span>{copy.createPlaylist}</span>
@@ -452,6 +541,195 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Watch History, Watch Later & Liked Videos */}
+      <div className="space-y-7 pt-4 border-t border-[#E5E5E5] dark:border-[#272727]">
+        {/* ប្រវត្តិទស្សនា (Watch History) */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <History className="w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" />
+              <h2 className="text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
+                {copy.watchHistoryTitle}
+              </h2>
+              <span className="text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums">
+                {watchHistory.length}
+              </span>
+            </div>
+            {watchHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearHistory}
+                className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full bg-[#F2F2F2] dark:bg-[#272727] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F] text-xs font-medium text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{copy.clearHistory}</span>
+              </button>
+            )}
+          </div>
+
+          {watchHistory.length === 0 ? (
+            <p className="rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]">
+              {copy.emptyHistory}
+            </p>
+          ) : (
+            <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
+              {watchHistory.map((item) => (
+                <div key={item.id} className="relative w-44 sm:w-52 shrink-0 group">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onWatchVideo(
+                        toPlayableVideo({
+                          videoId: item.videoId,
+                          title: item.title,
+                          channelId: item.channelId,
+                          channelTitle: item.channelTitle,
+                          thumbnailUrl: item.thumbnailUrl,
+                          duration: item.duration,
+                          timestamp: item.watchedAt,
+                        })
+                      )
+                    }
+                    className="w-full text-left cursor-pointer"
+                  >
+                    <VideoThumbnail
+                      src={item.thumbnailUrl}
+                      alt={item.title}
+                      videoId={item.videoId}
+                      duration={item.duration}
+                      className="w-full aspect-video rounded-xl"
+                    />
+                    <p className="mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug">
+                      {item.title}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate">
+                      {item.channelTitle}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Remove"
+                    onClick={() => onRemoveHistoryItem(item.videoId)}
+                    className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/75 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* មើលពេលក្រោយ (Watch Later) */}
+        <section className="space-y-3">
+          <div className="flex items-center gap-2.5">
+            <Clock className="w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" />
+            <h2 className="text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
+              {copy.watchLaterTitle}
+            </h2>
+            <span className="text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums">
+              {watchLater.length}
+            </span>
+          </div>
+
+          {watchLater.length === 0 ? (
+            <p className="rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]">
+              {copy.emptyWatchLater}
+            </p>
+          ) : (
+            <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
+              {watchLater.map((item) => (
+                <div key={item.id} className="relative w-44 sm:w-52 shrink-0 group">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onWatchVideo(
+                        toPlayableVideo({
+                          videoId: item.videoId,
+                          title: item.title,
+                          channelId: item.channelId,
+                          channelTitle: item.channelTitle,
+                          thumbnailUrl: item.thumbnailUrl,
+                          duration: item.duration,
+                          timestamp: item.addedAt,
+                        })
+                      )
+                    }
+                    className="w-full text-left cursor-pointer"
+                  >
+                    <VideoThumbnail
+                      src={item.thumbnailUrl}
+                      alt={item.title}
+                      videoId={item.videoId}
+                      duration={item.duration}
+                      className="w-full aspect-video rounded-xl"
+                    />
+                    <p className="mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug">
+                      {item.title}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate">
+                      {item.channelTitle}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={copy.removeWatchLater}
+                    onClick={() => onRemoveWatchLater(item.videoId)}
+                    className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/75 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* វីដេអូដែលបានចូលចិត្ត (Liked Videos) */}
+        <section className="space-y-3">
+          <div className="flex items-center gap-2.5">
+            <ThumbsUp className="w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" />
+            <h2 className="text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
+              {copy.likedVideosTitle}
+            </h2>
+            <span className="text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums">
+              {likedVideos.length}
+            </span>
+          </div>
+
+          {likedVideos.length === 0 ? (
+            <p className="rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]">
+              {copy.emptyLikedVideos}
+            </p>
+          ) : (
+            <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
+              {likedVideos.map((video) => (
+                <button
+                  key={video.id}
+                  type="button"
+                  onClick={() => onWatchVideo(video)}
+                  className="w-44 sm:w-52 shrink-0 text-left group cursor-pointer"
+                >
+                  <VideoThumbnail
+                    src={video.thumbnailUrl}
+                    alt={lang === 'km' && video.titleKm ? video.titleKm : video.title}
+                    videoId={video.id}
+                    duration={video.duration}
+                    className="w-full aspect-video rounded-xl"
+                  />
+                  <p className="mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug">
+                    {lang === 'km' && video.titleKm ? video.titleKm : video.title}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate">
+                    {video.channelTitle}
+                  </p>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
 
       {/* Create / Edit Playlist Modal */}
       {modalOpen && (

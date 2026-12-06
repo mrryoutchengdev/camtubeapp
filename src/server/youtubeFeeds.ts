@@ -871,6 +871,28 @@ function parseRelativePublishedToIso(raw: string): string {
   return new Date(Math.max(0, now - msAgo)).toISOString();
 }
 
+function extractContinuationTokenFromItem(item: unknown): string | null {
+  if (!item || typeof item !== 'object') return null;
+  const rec = item as Record<string, unknown>;
+  const ep = rec.continuationEndpoint as Record<string, unknown> | undefined;
+  if (ep && typeof ep === 'object') {
+    const direct = (ep.continuationCommand as { token?: unknown } | undefined)?.token;
+    if (typeof direct === 'string' && direct.length > 20) return direct;
+    const execCmds = (
+      ep.commandExecutorCommand as {
+        commands?: Array<{ continuationCommand?: { token?: unknown } }>;
+      } | undefined
+    )?.commands;
+    if (Array.isArray(execCmds)) {
+      for (const c of execCmds) {
+        const tok = c?.continuationCommand?.token;
+        if (typeof tok === 'string' && tok.length > 20) return tok;
+      }
+    }
+  }
+  return null;
+}
+
 function parseInnertubePayload(
   root: unknown,
   normalizedCategory: Exclude<VideoCategory, 'all'>,
@@ -879,7 +901,8 @@ function parseInnertubePayload(
 ): { videos: YouTubeVideo[]; continuationToken: string | null } {
   const videos: YouTubeVideo[] = [];
   const seen = new Set<string>();
-  let continuationToken: string | null = null;
+  let continuationItemToken: string | null = null;
+  let fallbackContinuationToken: string | null = null;
 
   const stack: unknown[] = [root];
   while (stack.length > 0) {
@@ -895,17 +918,39 @@ function parseInnertubePayload(
 
     const record = node as Record<string, unknown>;
 
-    // Capture continuation token for real multi-page infinite scroll
+    // Never descend into sort/filter chip bars — their continuationCommands are sort buttons, not next-page cursors!
+    if (record.feedFilterChipBarRenderer || record.chipCloudRenderer || record.chipCloudChipRenderer) {
+      continue;
+    }
+
+    // 0. True pagination continuation item at the end of grids/lists
+    if (record.continuationItemRenderer && typeof record.continuationItemRenderer === 'object') {
+      const tok = extractContinuationTokenFromItem(record.continuationItemRenderer);
+      if (tok) {
+        // Keep the latest grid/list continuationItemRenderer token
+        continuationItemToken = tok;
+      }
+      continue;
+    }
+
+    // Secondary continuation fallback (outside chip bars)
     if (record.continuationCommand && typeof record.continuationCommand === 'object') {
       const tok = (record.continuationCommand as { token?: unknown }).token;
-      if (typeof tok === 'string' && tok.length > 20 && !continuationToken) {
-        continuationToken = tok;
+      if (typeof tok === 'string' && tok.length > 20 && !fallbackContinuationToken) {
+        fallbackContinuationToken = tok;
       }
     }
 
-    // 1. Standard videoRenderer (regular videos, live streams, and short videos)
-    if (record.videoRenderer && typeof record.videoRenderer === 'object') {
-      const vr = record.videoRenderer as Record<string, unknown>;
+    // 1. Standard videoRenderer or gridVideoRenderer (regular videos, live streams, and short videos)
+    const vrCandidate =
+      (record.videoRenderer && typeof record.videoRenderer === 'object'
+        ? (record.videoRenderer as Record<string, unknown>)
+        : null) ??
+      (record.gridVideoRenderer && typeof record.gridVideoRenderer === 'object'
+        ? (record.gridVideoRenderer as Record<string, unknown>)
+        : null);
+    if (vrCandidate) {
+      const vr = vrCandidate;
       const id = typeof vr.videoId === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(vr.videoId)
         ? vr.videoId
         : null;
@@ -1098,6 +1143,128 @@ function parseInnertubePayload(
       continue;
     }
 
+    // 3. Modern YouTube lockupViewModel (Videos & Live tabs in 2025/2026 InnerTube responses)
+    if (record.lockupViewModel && typeof record.lockupViewModel === 'object') {
+      const lv = record.lockupViewModel as Record<string, unknown>;
+      const contentType = String(lv.contentType || '');
+      const contentId = typeof lv.contentId === 'string' ? lv.contentId.trim() : '';
+      const isPlaylistLockup =
+        /PLAYLIST|PODCAST|CHANNEL|ALBUM/i.test(contentType) ||
+        contentId.startsWith('PL') ||
+        contentId.startsWith('OL') ||
+        contentId.startsWith('UU');
+      const id =
+        !isPlaylistLockup && /^[a-zA-Z0-9_-]{11}$/.test(contentId) ? contentId : null;
+
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        const lockupMeta = (
+          lv.metadata as { lockupMetadataViewModel?: Record<string, unknown> } | undefined
+        )?.lockupMetadataViewModel;
+        const title = extractInnertubeText(lockupMeta?.title) || 'Video';
+
+        let rawDuration = '';
+        let isLive = false;
+        let isShortBadge = false;
+        const overlays = (
+          lv.contentImage as {
+            thumbnailViewModel?: { overlays?: Array<Record<string, unknown>> };
+          } | undefined
+        )?.thumbnailViewModel?.overlays;
+
+        if (Array.isArray(overlays)) {
+          for (const ov of overlays) {
+            const bottomBadges = (
+              ov.thumbnailBottomOverlayViewModel as {
+                badges?: Array<{ thumbnailBadgeViewModel?: { text?: string; badgeStyle?: string } }>;
+              } | undefined
+            )?.badges;
+            const overlayBadges = (
+              ov.thumbnailOverlayBadgeViewModel as {
+                thumbnailBadges?: Array<{
+                  thumbnailBadgeViewModel?: { text?: string; badgeStyle?: string };
+                }>;
+              } | undefined
+            )?.thumbnailBadges;
+            for (const b of [...(bottomBadges ?? []), ...(overlayBadges ?? [])]) {
+              const badge = b?.thumbnailBadgeViewModel;
+              if (!badge) continue;
+              const txt = (badge.text || '').trim();
+              const style = (badge.badgeStyle || '').toUpperCase();
+              if (style.includes('LIVE') || /^live$/i.test(txt)) {
+                isLive = true;
+                rawDuration = 'LIVE';
+              } else if (style.includes('SHORTS') || /^shorts$/i.test(txt)) {
+                isShortBadge = true;
+                rawDuration = '0:42';
+              } else if (/^\d[\d,]*:\d{2}(?::\d{2})?$/.test(txt)) {
+                rawDuration = txt.replace(/,/g, '');
+              }
+            }
+          }
+        }
+
+        const metaRows = (
+          lockupMeta?.metadata as {
+            contentMetadataViewModel?: {
+              metadataRows?: Array<{ metadataParts?: Array<{ text?: unknown }> }>;
+            };
+          } | undefined
+        )?.contentMetadataViewModel?.metadataRows;
+        let viewText = '';
+        let publishedText = '';
+        let parsedChannelTitle = 'Channel';
+        if (Array.isArray(metaRows)) {
+          for (const row of metaRows) {
+            for (const part of row.metadataParts ?? []) {
+              const txt = extractInnertubeText(part.text);
+              if (!txt) continue;
+              if (/view|watching|ដង|មើល/i.test(txt) && !viewText) {
+                viewText = txt;
+              } else if (/ago|streamed|premiered|scheduled|មុន/i.test(txt) && !publishedText) {
+                publishedText = txt;
+              } else if (parsedChannelTitle === 'Channel' && !/^\d/.test(txt)) {
+                parsedChannelTitle = txt;
+              }
+            }
+          }
+        }
+
+        let duration = isLive ? 'LIVE' : rawDuration;
+        let durationSec = parseDurationToSeconds(duration);
+        if (!isLive && durationSec === 0) {
+          duration = isShortBadge ? '0:42' : deriveRealisticDuration(id, normalizedCategory, false);
+          durationSec = parseDurationToSeconds(duration);
+        }
+        const isStrictlyShort = !isLive && (isShortBadge || (durationSec > 0 && durationSec < 60));
+
+        if (filterType !== 'shorts' || isStrictlyShort) {
+          videos.push({
+            id,
+            title,
+            titleKm: title,
+            description: '',
+            descriptionKm: '',
+            channelId: 'UC_live_channel',
+            channelTitle: parsedChannelTitle,
+            channelAvatarUrl: `https://i.ytimg.com/vi/${id}/default.jpg`,
+            uploadsPlaylistId: 'UC_live_channel',
+            subscriberCount: '',
+            thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+            publishedAt: parseRelativePublishedToIso(publishedText),
+            duration,
+            viewCount: parseLocalizedNumberCount(viewText),
+            likeCount: 0,
+            category: normalizedCategory,
+            madeForKids: normalizedCategory === 'kids' || normalizedCategory === 'cartoons',
+            isShort: isStrictlyShort,
+            tags: isLive ? [cleanQuery.toLowerCase(), 'live'] : [cleanQuery.toLowerCase()],
+          });
+        }
+      }
+      continue;
+    }
+
     for (const val of Object.values(record)) {
       if (val && typeof val === 'object') {
         stack.push(val);
@@ -1105,7 +1272,10 @@ function parseInnertubePayload(
     }
   }
 
-  return { videos, continuationToken };
+  return {
+    videos,
+    continuationToken: continuationItemToken ?? fallbackContinuationToken,
+  };
 }
 
 async function fetchSingleInnertubePage(options: {
@@ -1797,6 +1967,10 @@ async function fetchInnertubeBrowse(options: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
         'Accept-Language': 'en-US,en;q=0.9,km;q=0.8',
+        Origin: 'https://www.youtube.com',
+        Referer: 'https://www.youtube.com/',
+        'X-YouTube-Client-Name': '1',
+        'X-YouTube-Client-Version': '2.20250501.00.00',
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
       },
@@ -1808,6 +1982,79 @@ async function fetchInnertubeBrowse(options: {
   } catch {
     return null;
   }
+}
+
+function extractChannelSortTokens(root: unknown): {
+  latest?: string;
+  popular?: string;
+  oldest?: string;
+} {
+  const result: { latest?: string; popular?: string; oldest?: string } = {};
+  if (!root || typeof root !== 'object') return result;
+
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object') continue;
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]);
+      continue;
+    }
+
+    const rec = node as Record<string, unknown>;
+    if (rec.feedFilterChipBarRenderer && typeof rec.feedFilterChipBarRenderer === 'object') {
+      const bar = rec.feedFilterChipBarRenderer as { contents?: unknown[] };
+      const chips = Array.isArray(bar.contents) ? bar.contents : [];
+      chips.forEach((entry, idx) => {
+        const chip = (entry as { chipCloudChipRenderer?: Record<string, unknown> })
+          ?.chipCloudChipRenderer;
+        if (!chip) return;
+        const label = extractInnertubeText(chip.text).toLowerCase();
+        const nav = chip.navigationEndpoint as {
+          continuationCommand?: { token?: unknown };
+          commandExecutorCommand?: {
+            commands?: Array<{ continuationCommand?: { token?: unknown } }>;
+          };
+        } | undefined;
+        let token =
+          typeof nav?.continuationCommand?.token === 'string'
+            ? nav.continuationCommand.token
+            : undefined;
+        if (!token && Array.isArray(nav?.commandExecutorCommand?.commands)) {
+          for (const c of nav.commandExecutorCommand.commands) {
+            if (typeof c?.continuationCommand?.token === 'string') {
+              token = c.continuationCommand.token;
+              break;
+            }
+          }
+        }
+        if (!token || token.length < 20) return;
+
+        if (/popular|ពេញនិយម/.test(label)) {
+          result.popular = token;
+        } else if (/oldest|ចាស់/.test(label)) {
+          result.oldest = token;
+        } else if (/latest|recently|ថ្មី/.test(label)) {
+          result.latest = token;
+        } else if (idx === 0 && !result.latest) {
+          result.latest = token;
+        } else if (idx === 1 && !result.popular) {
+          result.popular = token;
+        } else if (idx === 2 && !result.oldest) {
+          result.oldest = token;
+        }
+      });
+      if (result.popular || result.oldest || result.latest) {
+        return result;
+      }
+    }
+
+    for (const val of Object.values(rec)) {
+      if (val && typeof val === 'object') stack.push(val);
+    }
+  }
+
+  return result;
 }
 
 function extractChannelHeaderFromBrowse(
@@ -2086,14 +2333,270 @@ function parseChannelBrowseVideos(
   };
 }
 
+const CHANNEL_VLOG_RE =
+  /\bvlog(?:s|ging|ger)?\b|វីឡុក|ប្រចាំថ្ងៃ|ដំណើរកម្សាន្ត|ដំណើរ|ទេសចរណ៍|ជីវិត|behind\s*the\s*scenes|bts|day\s*in\s*(?:my|the)\s*life|daily|travel|trip|diary|tour|podcast|interview|q\s*&\s*a|storytime|unboxing|review|street\s*food|cooking|challenge|episode|ep\.?\s*\d|ភាគ|ជជែក|សម្ភាសន៍/i;
+
+function isVlogCandidate(v: YouTubeVideo): boolean {
+  const hay = `${v.title} ${v.titleKm || ''} ${v.description || ''} ${(v.tags || []).join(' ')}`;
+  return CHANNEL_VLOG_RE.test(hay);
+}
+
+function parseSinglePlaylistPageFromRoot(
+  root: unknown,
+  channelId: string,
+  channelTitle: string,
+  avatarUrl: string,
+  subscriberCount: string,
+  baseTimestamp: number
+): { videos: YouTubeVideo[]; continuationToken: string | null } {
+  const videos: YouTubeVideo[] = [];
+  const seen = new Set<string>();
+  let continuationToken: string | null = null;
+  const stack: unknown[] = [root];
+
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object') continue;
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]);
+      continue;
+    }
+    const rec = node as Record<string, unknown>;
+    if (rec.continuationItemRenderer && typeof rec.continuationItemRenderer === 'object') {
+      const tok = extractContinuationTokenFromItem(rec.continuationItemRenderer);
+      if (tok) continuationToken = tok;
+      continue;
+    }
+    if (rec.playlistVideoRenderer && typeof rec.playlistVideoRenderer === 'object') {
+      const pvr = rec.playlistVideoRenderer as Record<string, unknown>;
+      const id =
+        typeof pvr.videoId === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(pvr.videoId)
+          ? pvr.videoId
+          : null;
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        const title = extractInnertubeText(pvr.title) || 'Video';
+        const itemChannelTitle = extractInnertubeText(pvr.shortBylineText) || channelTitle;
+        const rawDuration = extractInnertubeText(pvr.lengthText);
+        const durationSec = Number(pvr.lengthSeconds || 0) || parseDurationToSeconds(rawDuration);
+        const duration =
+          rawDuration || (durationSec > 0 ? formatDurationSeconds(durationSec) : '3:30');
+        const isShort = durationSec > 0 && durationSec < 60;
+        const videoInfoText = extractInnertubeText(pvr.videoInfo);
+        const publishedAt = videoInfoText
+          ? parseRelativePublishedToIso(videoInfoText)
+          : new Date(baseTimestamp - videos.length * 60_000).toISOString();
+
+        videos.push({
+          id,
+          title,
+          titleKm: title,
+          description: '',
+          descriptionKm: '',
+          channelId,
+          channelTitle: itemChannelTitle,
+          channelAvatarUrl: avatarUrl || `https://i.ytimg.com/vi/${id}/default.jpg`,
+          uploadsPlaylistId: channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : channelId,
+          subscriberCount,
+          thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+          publishedAt,
+          duration,
+          viewCount: videoInfoText ? parseLocalizedNumberCount(videoInfoText) : 0,
+          likeCount: 0,
+          category: 'music',
+          madeForKids: false,
+          isShort,
+          tags: [],
+        });
+      }
+      continue;
+    }
+    for (const val of Object.values(rec)) {
+      if (val && typeof val === 'object') stack.push(val);
+    }
+  }
+
+  return { videos, continuationToken };
+}
+
+function encodeCombinedChannelCursor(
+  videosCont: string | null,
+  shortsCont: string | null,
+  liveCont: string | null = null
+): string | null {
+  const activeCount = [videosCont, shortsCont, liveCont].filter(Boolean).length;
+  if (activeCount === 0) return null;
+  if (liveCont) {
+    return `it_m:${videosCont || ''}|${shortsCont || ''}|${liveCont}`;
+  }
+  if (videosCont && shortsCont) {
+    return `it_b:${videosCont}|${shortsCont}`;
+  }
+  if (videosCont) return `it_v:${videosCont}`;
+  if (shortsCont) return `it_s:${shortsCont}`;
+  return null;
+}
+
+function isCanonicalYouTubeChannelId(id: string): boolean {
+  return (
+    /^UC[a-zA-Z0-9_-]{20,30}$/.test(id) &&
+    !id.startsWith('UC_live') &&
+    !id.startsWith('UC_shared')
+  );
+}
+
 /**
- * Complete zero-config live channel fetcher combining YouTube Innertube browse
- * (Videos multi-page + Shorts + Playlists + Header Metadata), RSS Atom feed, and Piped/Invidious fallback
- * so ALL channel videos (Long Videos, Vlogs, Shorts) and Playlists load without omission.
+ * Resolves any channel identifier (`UC...`, `@handle`, YouTube channel URL, or fallback placeholder
+ * paired with a channelTitle) to its canonical `UC...` YouTube channel ID.
+ */
+export async function resolveYouTubeChannelId(
+  rawIdentifier: string,
+  channelTitleHint?: string
+): Promise<string> {
+  const cleaned = rawIdentifier.trim();
+  if (isCanonicalYouTubeChannelId(cleaned)) {
+    return cleaned;
+  }
+
+  // Direct /channel/UC... inside a URL
+  const ucUrlMatch = cleaned.match(/\/channel\/(UC[a-zA-Z0-9_-]{20,30})/);
+  if (ucUrlMatch && isCanonicalYouTubeChannelId(ucUrlMatch[1])) {
+    return ucUrlMatch[1];
+  }
+
+  const cacheKey = `yt:resolve_ch:v1:${cleaned.toLowerCase()}|${(channelTitleHint || '').toLowerCase()}`;
+  const cached = ytCache.get<string>(cacheKey);
+  if (cached && isCanonicalYouTubeChannelId(cached.value)) {
+    return cached.value;
+  }
+
+  // 1. Resolve @handle or custom YouTube channel URL via InnerTube navigation/resolve_url
+  const handleMatch = cleaned.match(/(?:youtube\.com\/)?(@[a-zA-Z0-9._-]{2,80})/);
+  const targetUrl = handleMatch
+    ? `https://www.youtube.com/${handleMatch[1]}`
+    : /^https?:\/\/(?:www\.|m\.)?youtube\.com\/(?:@|c\/|user\/)[a-zA-Z0-9._-]+/i.test(cleaned)
+      ? cleaned
+      : null;
+
+  if (targetUrl) {
+    try {
+      const res = await fetch('https://www.youtube.com/youtubei/v1/navigation/resolve_url?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Origin: 'https://www.youtube.com',
+          Referer: 'https://www.youtube.com/',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+        },
+        body: JSON.stringify({
+          context: {
+            client: {
+              clientName: 'WEB',
+              clientVersion: '2.20250501.00.00',
+              hl: 'en',
+              gl: 'KH',
+            },
+          },
+          url: targetUrl,
+        }),
+        signal: AbortSignal.timeout(5500),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          endpoint?: { browseEndpoint?: { browseId?: string } };
+        };
+        const resolvedId = data?.endpoint?.browseEndpoint?.browseId?.trim() || '';
+        if (isCanonicalYouTubeChannelId(resolvedId)) {
+          ytCache.set(cacheKey, resolvedId, 24 * 3600, 0);
+          return resolvedId;
+        }
+      }
+    } catch {
+      // Fall through to channel search resolution
+    }
+  }
+
+  // 2. Resolve non-canonical/placeholder channel IDs via InnerTube Channels search (`sp: EgIQAg==`)
+  const lookupName = (channelTitleHint || cleaned.replace(/^@/, '')).trim();
+  if (lookupName.length >= 2 && lookupName.toLowerCase() !== 'channel' && lookupName.toLowerCase() !== 'youtube') {
+    try {
+      const searchPayload = await fetchSingleInnertubePage({
+        query: lookupName,
+        hl: 'en',
+        gl: 'KH',
+        params: 'EgIQAg%3D%3D',
+      });
+      if (searchPayload && typeof searchPayload === 'object') {
+        const stack: unknown[] = [searchPayload];
+        while (stack.length > 0) {
+          const node = stack.pop();
+          if (!node || typeof node !== 'object') continue;
+          if (Array.isArray(node)) {
+            for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]);
+            continue;
+          }
+          const rec = node as Record<string, unknown>;
+          if (rec.channelRenderer && typeof rec.channelRenderer === 'object') {
+            const cr = rec.channelRenderer as { channelId?: string };
+            if (typeof cr.channelId === 'string' && isCanonicalYouTubeChannelId(cr.channelId)) {
+              ytCache.set(cacheKey, cr.channelId, 24 * 3600, 0);
+              return cr.channelId;
+            }
+          }
+          for (const val of Object.values(rec)) {
+            if (val && typeof val === 'object') stack.push(val);
+          }
+        }
+      }
+    } catch {
+      // Return original identifier if lookup fails
+    }
+  }
+
+  return cleaned;
+}
+
+function sortChannelPageItems(
+  items: YouTubeVideo[],
+  sort: 'latest' | 'popular' | 'oldest',
+  rankOrder: Map<string, number>
+): YouTubeVideo[] {
+  return [...items].sort((a, b) => {
+    if (sort === 'popular') {
+      const diff = (b.viewCount || 0) - (a.viewCount || 0);
+      if (diff !== 0) return diff;
+      return (rankOrder.get(a.id) ?? 9999) - (rankOrder.get(b.id) ?? 9999);
+    }
+    if (sort === 'oldest') {
+      const ta = Date.parse(a.publishedAt) || 0;
+      const tb = Date.parse(b.publishedAt) || 0;
+      if (Math.abs(ta - tb) > 120_000) return ta - tb;
+      return (rankOrder.get(a.id) ?? 9999) - (rankOrder.get(b.id) ?? 9999);
+    }
+    const ta = Date.parse(a.publishedAt) || 0;
+    const tb = Date.parse(b.publishedAt) || 0;
+    if (Math.abs(tb - ta) > 120_000) return tb - ta;
+    return (rankOrder.get(a.id) ?? 9999) - (rankOrder.get(b.id) ?? 9999);
+  });
+}
+
+/**
+ * Fast, fully paginated global channel fetcher using YouTube Innertube browse
+ * for ANY channelId or @handle, with real continuationItemRenderer pagination tokens
+ * and native sort-chip tokens (`Latest`, `Popular`, `Oldest`) across Videos, Shorts,
+ * Live, Vlogs, and All tabs.
  */
 export async function fetchChannelFullLive(
-  channelId: string,
-  options?: { channelTitle?: string; pageToken?: string; forceRefresh?: boolean }
+  rawChannelId: string,
+  options?: {
+    channelTitle?: string;
+    pageToken?: string;
+    tab?: 'all' | 'long_videos' | 'shorts' | 'vlogs';
+    sort?: 'latest' | 'popular' | 'oldest';
+    forceRefresh?: boolean;
+  }
 ): Promise<{
   channel: ChannelMetadata;
   items: YouTubeVideo[];
@@ -2101,13 +2604,129 @@ export async function fetchChannelFullLive(
   nextPageToken: string | null;
   hasMore: boolean;
 }> {
+  const channelId = await resolveYouTubeChannelId(rawChannelId, options?.channelTitle);
   const seed = SEED_CHANNEL_MAP.get(channelId);
   const fallbackTitle = options?.channelTitle?.trim() || seed?.title || 'Channel';
+  const tab = options?.tab ?? 'all';
+  const sort = options?.sort ?? 'latest';
 
-  // Handle explicit pagination request (loading additional pages of channel videos)
+  // ── Handle explicit pagination requests (Pages 2..N for background batching & infinite scroll) ──
   if (options?.pageToken && options.pageToken.startsWith('it_')) {
-    const isShortsCont = options.pageToken.startsWith('it_s:');
-    const rawToken = options.pageToken.slice(5);
+    const token = options.pageToken;
+
+    // 1. Uploads playlist pagination fallback (`it_pl:<continuation>`)
+    if (token.startsWith('it_pl:')) {
+      const rawPlCont = token.slice(6);
+      const contPayload = await fetchInnertubeBrowse({ continuation: rawPlCont });
+      const parsed = contPayload
+        ? parseSinglePlaylistPageFromRoot(
+            contPayload,
+            channelId,
+            fallbackTitle,
+            '',
+            seed?.subscriberCount || '',
+            Date.now()
+          )
+        : { videos: [], continuationToken: null };
+      const filtered =
+        tab === 'long_videos'
+          ? parsed.videos.filter((v) => !v.isShort && !isUnderOneMinute(v))
+          : tab === 'shorts'
+            ? parsed.videos.filter((v) => v.isShort || isUnderOneMinute(v))
+            : tab === 'vlogs'
+              ? parsed.videos.filter(isVlogCandidate)
+              : parsed.videos;
+      const nextToken = parsed.continuationToken ? `it_pl:${parsed.continuationToken}` : null;
+      return {
+        channel: {
+          channelId,
+          channelTitle: fallbackTitle,
+          avatarUrl: '',
+          subscriberCount: seed?.subscriberCount || '',
+          totalVideoCount: filtered.length,
+          uploadsPlaylistId: channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : channelId,
+        },
+        items: filtered,
+        playlists: [],
+        nextPageToken: nextToken,
+        hasMore: Boolean(nextToken),
+      };
+    }
+
+    // 2. Multi-tab pagination (`it_m:<v>|<s>|<l>` or `it_b:<v>|<s>`) for Videos + Shorts + Live
+    if (token.startsWith('it_m:') || token.startsWith('it_b:')) {
+      const parts = token.slice(5).split('|');
+      const vTokRaw = parts[0] || '';
+      const sTokRaw = parts[1] || '';
+      const lTokRaw = token.startsWith('it_m:') ? parts[2] || '' : '';
+
+      const [vPayload, sPayload, lPayload] = await Promise.all([
+        vTokRaw ? fetchInnertubeBrowse({ continuation: vTokRaw }) : Promise.resolve(null),
+        sTokRaw ? fetchInnertubeBrowse({ continuation: sTokRaw }) : Promise.resolve(null),
+        lTokRaw ? fetchInnertubeBrowse({ continuation: lTokRaw }) : Promise.resolve(null),
+      ]);
+      const vParsed = vPayload
+        ? parseChannelBrowseVideos(vPayload, channelId, fallbackTitle, '', seed?.subscriberCount || '', false)
+        : { videos: [], continuationToken: null };
+      const sParsed = sPayload
+        ? parseChannelBrowseVideos(sPayload, channelId, fallbackTitle, '', seed?.subscriberCount || '', true)
+        : { videos: [], continuationToken: null };
+      const lParsed = lPayload
+        ? parseChannelBrowseVideos(lPayload, channelId, fallbackTitle, '', seed?.subscriberCount || '', false)
+        : { videos: [], continuationToken: null };
+
+      const mergedMap = new Map<string, YouTubeVideo>();
+      const rankOrder = new Map<string, number>();
+      let seq = 0;
+      for (const v of vParsed.videos) {
+        mergedMap.set(v.id, v);
+        rankOrder.set(v.id, seq++);
+      }
+      for (const l of lParsed.videos) {
+        if (!mergedMap.has(l.id)) {
+          mergedMap.set(l.id, l);
+          rankOrder.set(l.id, seq++);
+        }
+      }
+      for (const s of sParsed.videos) {
+        if (!mergedMap.has(s.id)) {
+          mergedMap.set(s.id, { ...s, isShort: true });
+          rankOrder.set(s.id, seq++);
+        }
+      }
+
+      let items = sortChannelPageItems(Array.from(mergedMap.values()), sort, rankOrder);
+      if (tab === 'long_videos') {
+        items = items.filter((v) => !v.isShort && !isUnderOneMinute(v));
+      } else if (tab === 'vlogs') {
+        items = items.filter(isVlogCandidate);
+      }
+
+      const nextToken = encodeCombinedChannelCursor(
+        vParsed.continuationToken,
+        sParsed.continuationToken,
+        lParsed.continuationToken
+      );
+      return {
+        channel: {
+          channelId,
+          channelTitle: fallbackTitle,
+          avatarUrl: '',
+          subscriberCount: seed?.subscriberCount || '',
+          totalVideoCount: items.length,
+          uploadsPlaylistId: channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : channelId,
+        },
+        items,
+        playlists: [],
+        nextPageToken: nextToken,
+        hasMore: Boolean(nextToken),
+      };
+    }
+
+    // 3. Single-tab pagination (`it_v:<cont>`, `it_s:<cont>`, or `it_l:<cont>`)
+    const isShortsCont = token.startsWith('it_s:');
+    const isLiveCont = token.startsWith('it_l:');
+    const rawToken = token.slice(5);
     const contPayload = await fetchInnertubeBrowse({ continuation: rawToken });
     const parsed = contPayload
       ? parseChannelBrowseVideos(
@@ -2119,33 +2738,80 @@ export async function fetchChannelFullLive(
           isShortsCont
         )
       : { videos: [], continuationToken: null };
-    const nextToken = parsed.continuationToken
-      ? `${isShortsCont ? 'it_s:' : 'it_v:'}${parsed.continuationToken}`
-      : null;
 
+    let items = parsed.videos;
+    let nextCont = parsed.continuationToken;
+
+    // For Vlogs tab, scan up to 2 continuation pages if current batch had very few vlog keyword matches
+    if (tab === 'vlogs' && !isShortsCont) {
+      const matched: YouTubeVideo[] = items.filter(isVlogCandidate);
+      const seenVlog = new Set(matched.map((v) => v.id));
+      for (let scan = 0; scan < 2 && matched.length < 10 && nextCont; scan++) {
+        const extraPayload = await fetchInnertubeBrowse({ continuation: nextCont });
+        if (!extraPayload) {
+          nextCont = null;
+          break;
+        }
+        const extraParsed = parseChannelBrowseVideos(
+          extraPayload,
+          channelId,
+          fallbackTitle,
+          '',
+          seed?.subscriberCount || '',
+          false
+        );
+        for (const v of extraParsed.videos) {
+          if (isVlogCandidate(v) && !seenVlog.has(v.id)) {
+            seenVlog.add(v.id);
+            matched.push(v);
+          }
+        }
+        nextCont = extraParsed.continuationToken;
+      }
+      items = matched;
+    }
+
+    const prefix = isShortsCont ? 'it_s:' : isLiveCont ? 'it_l:' : 'it_v:';
+    const nextToken = nextCont ? `${prefix}${nextCont}` : null;
     return {
       channel: {
         channelId,
         channelTitle: fallbackTitle,
         avatarUrl: '',
         subscriberCount: seed?.subscriberCount || '',
-        totalVideoCount: parsed.videos.length,
+        totalVideoCount: items.length,
         uploadsPlaylistId: channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : channelId,
       },
-      items: parsed.videos,
+      items,
       playlists: [],
       nextPageToken: nextToken,
       hasMore: Boolean(nextToken),
     };
   }
 
-  // Initial load: fetch Videos tab, Shorts tab, Live tab, Playlists tab, and RSS feed in parallel
+  // ── Page 1 Load (Fast, parallel, covering Videos + Shorts + Live + Playlists) ──
+  const needVideosTab = tab === 'all' || tab === 'long_videos' || tab === 'vlogs';
+  const needShortsTab = tab === 'all' || tab === 'shorts';
+  const needLiveTab = tab === 'all' || tab === 'long_videos';
+  const needPlaylistsTab = tab === 'all';
+  const needRss = sort === 'latest' && tab !== 'shorts' && isCanonicalYouTubeChannelId(channelId);
+
   const [videosRoot, shortsRoot, liveRoot, playlistsRoot, rssItems] = await Promise.all([
-    fetchInnertubeBrowse({ browseId: channelId, params: 'EgZ2aWRlb3PyBgQKAjoA' }),
-    fetchInnertubeBrowse({ browseId: channelId, params: 'EgZzaG9ydHPyBgUKA5oBAA%3D%3D' }),
-    fetchInnertubeBrowse({ browseId: channelId, params: 'EgdzdHJlYW1z8gYECgJ6AA%3D%3D' }),
-    fetchInnertubeBrowse({ browseId: channelId, params: 'EglwbGF5bGlzdHPyBgQKAkIA' }),
-    fetchChannelFeed(channelId, seed, { forceRefresh: options?.forceRefresh }),
+    needVideosTab
+      ? fetchInnertubeBrowse({ browseId: channelId, params: 'EgZ2aWRlb3PyBgQKAjoA' })
+      : Promise.resolve(null),
+    needShortsTab
+      ? fetchInnertubeBrowse({ browseId: channelId, params: 'EgZzaG9ydHPyBgUKA5oBAA%3D%3D' })
+      : Promise.resolve(null),
+    needLiveTab
+      ? fetchInnertubeBrowse({ browseId: channelId, params: 'EgdzdHJlYW1z8gYECgJ6AA%3D%3D' })
+      : Promise.resolve(null),
+    needPlaylistsTab
+      ? fetchInnertubeBrowse({ browseId: channelId, params: 'EglwbGF5bGlzdHPyBgQKAkIA' })
+      : Promise.resolve(null),
+    needRss
+      ? fetchChannelFeed(channelId, seed, { forceRefresh: options?.forceRefresh })
+      : Promise.resolve([] as YouTubeVideo[]),
   ]);
 
   const headerMeta = extractChannelHeaderFromBrowse(
@@ -2154,10 +2820,9 @@ export async function fetchChannelFullLive(
     rssItems[0]?.channelTitle || fallbackTitle
   );
 
-  // If subscriberCount or avatarUrl is still missing, try quick public channel stats lookup
   let resolvedSub = headerMeta.subscriberCount || seed?.subscriberCount || '';
   let resolvedAvatar = headerMeta.avatarUrl || '';
-  if (!resolvedSub || !resolvedAvatar) {
+  if ((!resolvedSub || !resolvedAvatar) && isCanonicalYouTubeChannelId(channelId)) {
     const pubSnap = await fetchPublicChannelStats(channelId);
     if (pubSnap) {
       if (!resolvedSub && pubSnap.subscriberCount) resolvedSub = pubSnap.subscriberCount;
@@ -2170,177 +2835,208 @@ export async function fetchChannelFullLive(
   const rankOrder = new Map<string, number>();
   let rankSeq = 0;
 
-  // 1. Parse Videos tab (Page 1 + up to 8 continuation pages so channels load completely without stopping early)
   let videosContinuation: string | null = null;
-  if (videosRoot) {
-    const page1 = parseChannelBrowseVideos(
-      videosRoot,
+  let shortsContinuation: string | null = null;
+  let liveContinuation: string | null = null;
+  let playlistContinuation: string | null = null;
+
+  // Apply native YouTube sort chip tokens (Popular / Oldest) in parallel across Videos, Shorts, and Live
+  const videosSortTokens = videosRoot ? extractChannelSortTokens(videosRoot) : {};
+  const shortsSortTokens = shortsRoot ? extractChannelSortTokens(shortsRoot) : {};
+  const liveSortTokens = liveRoot ? extractChannelSortTokens(liveRoot) : {};
+  const pickSortTok = (tokens: { popular?: string; oldest?: string }) =>
+    sort === 'popular' ? tokens.popular : sort === 'oldest' ? tokens.oldest : undefined;
+
+  const wantedVideoSortTok = pickSortTok(videosSortTokens);
+  const wantedShortSortTok = pickSortTok(shortsSortTokens);
+  const wantedLiveSortTok = pickSortTok(liveSortTokens);
+
+  const [sortedVideosPayload, sortedShortsPayload, sortedLivePayload] = await Promise.all([
+    wantedVideoSortTok ? fetchInnertubeBrowse({ continuation: wantedVideoSortTok }) : Promise.resolve(null),
+    wantedShortSortTok ? fetchInnertubeBrowse({ continuation: wantedShortSortTok }) : Promise.resolve(null),
+    wantedLiveSortTok ? fetchInnertubeBrowse({ continuation: wantedLiveSortTok }) : Promise.resolve(null),
+  ]);
+
+  const effectiveVideosRoot = sortedVideosPayload ?? videosRoot;
+  const effectiveShortsRoot = sortedShortsPayload ?? shortsRoot;
+  const effectiveLiveRoot = sortedLivePayload ?? liveRoot;
+
+  // 1. Parse Videos Tab (Page 1 = ~30 videos + real continuation token for pages 2..N)
+  if (needVideosTab && effectiveVideosRoot) {
+    const parsedV = parseChannelBrowseVideos(
+      effectiveVideosRoot,
       channelId,
       finalTitle,
       resolvedAvatar,
       resolvedSub,
       false
     );
-    for (const v of page1.videos) {
+    for (const v of parsedV.videos) {
       mergedMap.set(v.id, v);
       if (!rankOrder.has(v.id)) rankOrder.set(v.id, rankSeq++);
     }
-    videosContinuation = page1.continuationToken;
+    videosContinuation = parsedV.continuationToken;
 
-    for (let extraPage = 0; extraPage < 8 && videosContinuation && mergedMap.size < 300; extraPage++) {
-      const nextPayload = await fetchInnertubeBrowse({ continuation: videosContinuation });
-      if (!nextPayload) break;
-      const parsedNext = parseChannelBrowseVideos(
-        nextPayload,
-        channelId,
-        finalTitle,
-        resolvedAvatar,
-        resolvedSub,
-        false
-      );
-      if (parsedNext.videos.length === 0) break;
-      let added = 0;
-      for (const v of parsedNext.videos) {
-        if (!mergedMap.has(v.id)) {
-          mergedMap.set(v.id, v);
-          rankOrder.set(v.id, rankSeq++);
-          added++;
+    // For Vlogs tab, scan up to 2 extra pages if Page 1 had very few vlog matches
+    if (tab === 'vlogs') {
+      let vlogCount = Array.from(mergedMap.values()).filter(isVlogCandidate).length;
+      for (let scan = 0; scan < 2 && vlogCount < 10 && videosContinuation; scan++) {
+        const extraPayload = await fetchInnertubeBrowse({ continuation: videosContinuation });
+        if (!extraPayload) {
+          videosContinuation = null;
+          break;
         }
+        const extraParsed = parseChannelBrowseVideos(
+          extraPayload,
+          channelId,
+          finalTitle,
+          resolvedAvatar,
+          resolvedSub,
+          false
+        );
+        for (const v of extraParsed.videos) {
+          if (!mergedMap.has(v.id)) {
+            mergedMap.set(v.id, v);
+            rankOrder.set(v.id, rankSeq++);
+            if (isVlogCandidate(v)) vlogCount++;
+          }
+        }
+        videosContinuation = extraParsed.continuationToken;
       }
-      videosContinuation = parsedNext.continuationToken;
-      if (added === 0) break;
     }
   }
 
-  // 2. Parse Shorts tab (Page 1 + up to 4 continuation pages) so ALL channel Shorts are included without omission
-  if (shortsRoot) {
-    const shortsP1 = parseChannelBrowseVideos(
-      shortsRoot,
+  // 2. Parse Live Tab (Page 1 = live & past streams + continuation token)
+  if (needLiveTab && effectiveLiveRoot) {
+    const parsedL = parseChannelBrowseVideos(
+      effectiveLiveRoot,
+      channelId,
+      finalTitle,
+      resolvedAvatar,
+      resolvedSub,
+      false
+    );
+    for (const l of parsedL.videos) {
+      if (!mergedMap.has(l.id)) {
+        mergedMap.set(l.id, l);
+        if (!rankOrder.has(l.id)) rankOrder.set(l.id, rankSeq++);
+      }
+    }
+    if (parsedL.videos.length > 0) {
+      liveContinuation = parsedL.continuationToken;
+    }
+  }
+
+  // 3. Parse Shorts Tab (Page 1 = ~30–48 shorts + real continuation token for pages 2..N)
+  if (needShortsTab && effectiveShortsRoot) {
+    const parsedS = parseChannelBrowseVideos(
+      effectiveShortsRoot,
       channelId,
       finalTitle,
       resolvedAvatar,
       resolvedSub,
       true
     );
-    for (const s of shortsP1.videos) {
+    for (const s of parsedS.videos) {
       mergedMap.set(s.id, { ...s, isShort: true });
       if (!rankOrder.has(s.id)) rankOrder.set(s.id, rankSeq++);
     }
-    let shortsCont = shortsP1.continuationToken;
-    for (let sPage = 0; sPage < 4 && shortsCont && mergedMap.size < 400; sPage++) {
-      const shortsNextPayload = await fetchInnertubeBrowse({ continuation: shortsCont });
-      if (!shortsNextPayload) break;
-      const shortsNext = parseChannelBrowseVideos(
-        shortsNextPayload,
+    shortsContinuation = parsedS.continuationToken;
+  }
+
+  // 4. Enrich exact ISO publishedAt timestamps & descriptions from RSS ONLY on `latest` sort (never as sole source!)
+  if (needRss && rssItems.length > 0) {
+    for (const rssVid of rssItems) {
+      const existing = mergedMap.get(rssVid.id);
+      if (existing) {
+        mergedMap.set(rssVid.id, {
+          ...existing,
+          publishedAt: rssVid.publishedAt || existing.publishedAt,
+          description: rssVid.description || existing.description,
+          descriptionKm: rssVid.descriptionKm || existing.descriptionKm,
+          viewCount: Math.max(existing.viewCount, rssVid.viewCount),
+          likeCount: Math.max(existing.likeCount, rssVid.likeCount),
+          channelAvatarUrl: resolvedAvatar || existing.channelAvatarUrl,
+          subscriberCount: resolvedSub || existing.subscriberCount,
+        });
+      } else if (tab === 'all' || (tab === 'long_videos' && !rssVid.isShort)) {
+        mergedMap.set(rssVid.id, {
+          ...rssVid,
+          channelTitle: finalTitle || rssVid.channelTitle,
+          channelAvatarUrl: resolvedAvatar || rssVid.channelAvatarUrl,
+          subscriberCount: resolvedSub || rssVid.subscriberCount,
+        });
+        if (!rankOrder.has(rssVid.id)) rankOrder.set(rssVid.id, rankSeq++);
+      }
+    }
+  }
+
+  // 5. Fallback to paginated Uploads Playlist (`VLUU...`) if Videos/Shorts/Live browse returned empty or capped at RSS 15
+  if (
+    isCanonicalYouTubeChannelId(channelId) &&
+    !videosContinuation &&
+    !shortsContinuation &&
+    !liveContinuation &&
+    ((mergedMap.size <= 16 && (headerMeta.totalVideoCount || 0) > mergedMap.size) || mergedMap.size === 0)
+  ) {
+    const uploadsId = `UU${channelId.slice(2)}`;
+    const plRoot = await fetchInnertubeBrowse({ browseId: `VL${uploadsId}` });
+    if (plRoot) {
+      const plPage = parseSinglePlaylistPageFromRoot(
+        plRoot,
         channelId,
         finalTitle,
         resolvedAvatar,
         resolvedSub,
-        true
+        Date.now()
       );
-      if (shortsNext.videos.length === 0) break;
-      let added = 0;
-      for (const s of shortsNext.videos) {
-        if (!mergedMap.has(s.id)) {
-          mergedMap.set(s.id, { ...s, isShort: true });
-          rankOrder.set(s.id, rankSeq++);
-          added++;
+      for (let idx = 0; idx < plPage.videos.length; idx++) {
+        const uv = plPage.videos[idx];
+        if (!mergedMap.has(uv.id)) {
+          mergedMap.set(uv.id, uv);
+          rankOrder.set(uv.id, rankSeq++);
         }
       }
-      shortsCont = shortsNext.continuationToken;
-      if (added === 0) break;
-    }
-  }
-
-  // 3. Parse Live / Past Streams tab so archived livestreams are never missing from channel count
-  if (liveRoot) {
-    const liveParsed = parseChannelBrowseVideos(
-      liveRoot,
-      channelId,
-      finalTitle,
-      resolvedAvatar,
-      resolvedSub,
-      false
-    );
-    for (const lv of liveParsed.videos) {
-      if (!mergedMap.has(lv.id)) {
-        mergedMap.set(lv.id, lv);
-        rankOrder.set(lv.id, rankSeq++);
-      }
-    }
-  }
-
-  // 4. Merge RSS feed items (exact publishedAt timestamps & descriptions for the latest uploads)
-  for (const rssVid of rssItems) {
-    const existing = mergedMap.get(rssVid.id);
-    if (existing) {
-      mergedMap.set(rssVid.id, {
-        ...existing,
-        publishedAt: rssVid.publishedAt || existing.publishedAt,
-        description: rssVid.description || existing.description,
-        descriptionKm: rssVid.descriptionKm || existing.descriptionKm,
-        viewCount: Math.max(existing.viewCount, rssVid.viewCount),
-        likeCount: Math.max(existing.likeCount, rssVid.likeCount),
-        channelAvatarUrl: resolvedAvatar || existing.channelAvatarUrl,
-        subscriberCount: resolvedSub || existing.subscriberCount,
-      });
-    } else {
-      mergedMap.set(rssVid.id, {
-        ...rssVid,
-        channelTitle: finalTitle || rssVid.channelTitle,
-        channelAvatarUrl: resolvedAvatar || rssVid.channelAvatarUrl,
-        subscriberCount: resolvedSub || rssVid.subscriberCount,
-      });
-      if (!rankOrder.has(rssVid.id)) rankOrder.set(rssVid.id, rankSeq++);
-    }
-  }
-
-  // 5. Complete Uploads Playlist (UU...) verification: ensures small/medium channels return 100% of uploads (e.g., 26/26)
-  const expectedCount = headerMeta.totalVideoCount || 0;
-  if (
-    channelId.startsWith('UC') &&
-    (mergedMap.size === 0 || (expectedCount > 0 && mergedMap.size < Math.min(250, expectedCount)))
-  ) {
-    const uploadsId = `UU${channelId.slice(2)}`;
-    const uploadsItems = await fetchPlaylistItemsLive(uploadsId, {
-      forceRefresh: options?.forceRefresh,
-      maxPages: 4,
-    });
-    for (let idx = 0; idx < uploadsItems.length; idx++) {
-      const uv = uploadsItems[idx];
-      const existing = mergedMap.get(uv.id);
-      if (!existing) {
-        mergedMap.set(uv.id, {
-          ...uv,
-          channelId,
-          channelTitle: finalTitle || uv.channelTitle,
-          channelAvatarUrl: resolvedAvatar || uv.channelAvatarUrl,
-          subscriberCount: resolvedSub || uv.subscriberCount,
-          uploadsPlaylistId: uploadsId,
-        });
-        rankOrder.set(uv.id, idx);
-      } else {
-        // Use uploads playlist chronological position as tie-breaker when both have fallback dates
-        rankOrder.set(uv.id, Math.min(rankOrder.get(uv.id) ?? idx, idx));
-      }
+      playlistContinuation = plPage.continuationToken;
     }
   }
 
   // 6. Parse channel Playlists
   const playlists = playlistsRoot ? parseChannelPlaylistsFromBrowse(playlistsRoot) : [];
 
-  // 7. Sort all channel items strictly newest-first (preserving newest-first playlist order on ties)
-  const allItems = Array.from(mergedMap.values()).sort((a, b) => {
-    const ta = Date.parse(a.publishedAt) || 0;
-    const tb = Date.parse(b.publishedAt) || 0;
-    if (Math.abs(tb - ta) > 120_000) {
-      return tb - ta;
-    }
-    return (rankOrder.get(a.id) ?? 9999) - (rankOrder.get(b.id) ?? 9999);
-  });
+  // 7. Apply tab-specific filter & sort order cleanly
+  let items = Array.from(mergedMap.values());
+  if (tab === 'long_videos') {
+    items = items.filter((v) => !v.isShort && !isUnderOneMinute(v));
+  } else if (tab === 'shorts') {
+    items = items.map((v) => ({ ...v, isShort: true }));
+  } else if (tab === 'vlogs') {
+    items = items.filter(isVlogCandidate);
+  }
 
-  const totalVideoCount = Math.max(headerMeta.totalVideoCount || 0, allItems.length);
-  const nextPageToken = videosContinuation ? `it_v:${videosContinuation}` : null;
+  // Preserve native YouTube sort order when native sort chip succeeded; otherwise sort cleanly
+  const usedNativeSort =
+    (needVideosTab && Boolean(sortedVideosPayload)) ||
+    (needShortsTab && Boolean(sortedShortsPayload)) ||
+    (needLiveTab && Boolean(sortedLivePayload));
+  if (sort === 'latest' || !usedNativeSort || tab === 'all') {
+    items = sortChannelPageItems(items, sort, rankOrder);
+  }
+
+  const totalVideoCount = Math.max(headerMeta.totalVideoCount || 0, items.length);
+  const nextPageToken = playlistContinuation
+    ? `it_pl:${playlistContinuation}`
+    : tab === 'shorts'
+      ? shortsContinuation
+        ? `it_s:${shortsContinuation}`
+        : null
+      : tab === 'long_videos'
+        ? encodeCombinedChannelCursor(videosContinuation, null, liveContinuation)
+        : tab === 'vlogs'
+          ? videosContinuation
+            ? `it_v:${videosContinuation}`
+            : null
+          : encodeCombinedChannelCursor(videosContinuation, shortsContinuation, liveContinuation);
 
   return {
     channel: {
@@ -2353,7 +3049,7 @@ export async function fetchChannelFullLive(
       description: headerMeta.description || '',
       uploadsPlaylistId: channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : channelId,
     },
-    items: allItems,
+    items,
     playlists,
     nextPageToken,
     hasMore: Boolean(nextPageToken),

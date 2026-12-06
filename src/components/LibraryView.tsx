@@ -1,62 +1,48 @@
 import React from 'react';
 import {
-  Clock,
+  ExternalLink,
   Globe,
   Headphones,
-  History,
+  Info,
   Moon,
   PlayCircle,
   Settings,
-  Smartphone,
   Sun,
-  ThumbsUp,
-  Trash2,
-  X,
 } from 'lucide-react';
+import { ABOUT_CONFIG, formatDisplayUrl } from '../config/aboutConfig.ts';
 import { t } from '../lib/i18n.ts';
-import type {
-  Language,
-  VideoInteractionRecord,
-  WatchHistoryRecord,
-  WatchLaterRecord,
-  YouTubeVideo,
-} from '../types.ts';
+import type { Language } from '../types.ts';
 import { AppDownloadSuite } from './DownloadApkButton.tsx';
 import { LanguageFlagSwitch } from './FlagIcon.tsx';
-import { VideoThumbnail } from './VideoThumbnail.tsx';
 
 interface LibraryViewProps {
   lang: Language;
   darkMode: boolean;
   autoPlay: boolean;
   backgroundPlay: boolean;
-  watchHistory: WatchHistoryRecord[];
-  watchLater: WatchLaterRecord[];
-  interactions: Record<string, VideoInteractionRecord>;
-  knownVideos: YouTubeVideo[];
-  onWatchVideo: (video: YouTubeVideo) => void;
-  onRemoveHistoryItem: (videoId: string) => void;
-  onClearHistory: () => void;
-  onRemoveWatchLater: (videoId: string) => void;
   onToggleAutoPlay: () => void;
   onToggleBackgroundPlay: () => void;
   onToggleDarkMode: () => void;
   onToggleLanguage: () => void;
 }
 
+const FacebookIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+    <path d="M13.5 21v-7.5h2.52l.38-2.95H13.5V8.67c0-.85.24-1.44 1.46-1.44h1.56V4.59c-.27-.04-1.2-.12-2.28-.12-2.26 0-3.8 1.38-3.8 3.91v2.17H7.88v2.95h2.56V21h3.06Z" />
+  </svg>
+);
+
+const TelegramIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+    <path d="M21.2 4.62a1.25 1.25 0 0 0-1.33-.17L3.16 11.1a1.1 1.1 0 0 0 .08 2.07l4.02 1.34 1.54 4.86a1 1 0 0 0 1.68.41l2.22-2.21 4.18 3.07a1.25 1.25 0 0 0 1.96-.76l2.8-13.94a1.25 1.25 0 0 0-.44-1.32Zm-3.39 3.2-7.55 6.84-.3 3.02-1.15-3.64 9-6.22Z" />
+  </svg>
+);
+
 export const LibraryView: React.FC<LibraryViewProps> = ({
   lang,
   darkMode,
   autoPlay,
   backgroundPlay,
-  watchHistory,
-  watchLater,
-  interactions,
-  knownVideos,
-  onWatchVideo,
-  onRemoveHistoryItem,
-  onClearHistory,
-  onRemoveWatchLater,
   onToggleAutoPlay,
   onToggleBackgroundPlay,
   onToggleDarkMode,
@@ -64,270 +50,152 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 }) => {
   const copy = t(lang);
 
-  // Build Liked Videos list from persisted interactions, enriched with known metadata
-  const likedRecords = Object.values(interactions).filter((item) => item.rating === 'like');
-  const likedVideos: YouTubeVideo[] = likedRecords.map((rec) => {
-    const matched = knownVideos.find((v) => v.id === rec.videoId);
-    if (matched) return matched;
-    const matchedHistory = watchHistory.find((h) => h.videoId === rec.videoId);
-    const matchedWL = watchLater.find((w) => w.videoId === rec.videoId);
-    return {
-      id: rec.videoId,
-      title: rec.videoTitle || matchedHistory?.title || matchedWL?.title || 'Video',
-      titleKm: rec.videoTitle || matchedHistory?.title || matchedWL?.title || 'Video',
-      description: '',
-      descriptionKm: '',
-      channelId: rec.channelId || matchedHistory?.channelId || 'UC_unknown',
-      channelTitle: matchedHistory?.channelTitle || matchedWL?.channelTitle || 'CamTube',
-      channelAvatarUrl: `https://i.ytimg.com/vi/${rec.videoId}/default.jpg`,
-      uploadsPlaylistId: rec.channelId?.startsWith('UC')
-        ? `UU${rec.channelId.slice(2)}`
-        : rec.channelId || '',
-      subscriberCount: '',
-      thumbnailUrl:
-        matchedHistory?.thumbnailUrl ||
-        matchedWL?.thumbnailUrl ||
-        `https://i.ytimg.com/vi/${rec.videoId}/hqdefault.jpg`,
-      publishedAt: new Date().toISOString(),
-      duration: matchedHistory?.duration || matchedWL?.duration || '',
-      viewCount: 0,
-      likeCount: 1,
-      category: 'music',
-      madeForKids: false,
-      tags: [],
-    };
-  });
-
-  const toPlayableVideo = (item: {
-    videoId: string;
-    title: string;
-    channelId: string;
-    channelTitle: string;
-    thumbnailUrl: string;
-    duration: string;
-    timestamp: string;
-  }): YouTubeVideo => {
-    const matched = knownVideos.find((v) => v.id === item.videoId);
-    if (matched) return matched;
-    return {
-      id: item.videoId,
-      title: item.title,
-      titleKm: item.title,
-      description: '',
-      descriptionKm: '',
-      channelId: item.channelId,
-      channelTitle: item.channelTitle,
-      channelAvatarUrl: item.thumbnailUrl,
-      uploadsPlaylistId: item.channelId.startsWith('UC')
-        ? `UU${item.channelId.slice(2)}`
-        : item.channelId,
-      subscriberCount: '',
-      thumbnailUrl: item.thumbnailUrl,
-      publishedAt: item.timestamp,
-      duration: item.duration,
-      viewCount: 0,
-      likeCount: 0,
-      category: 'music',
-      madeForKids: false,
-      tags: [],
-    };
-  };
-
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 pb-10 space-y-7">
-      {/* Watch History Horizontal Carousel */}
-      <section className="space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <History className="w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" />
-            <h2 className="text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
-              {copy.watchHistoryTitle}
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 pb-12 space-y-6">
+      {/* Page Title */}
+      <div className="flex items-center gap-2.5">
+        <Info className="w-5 h-5 text-[#FF0000] shrink-0" />
+        <h1 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#0F0F0F] dark:text-[#F1F1F1]">
+          {copy.aboutScreenTitle}
+        </h1>
+      </div>
+
+      {/* Primary Read-Only About Us Cards: App Information + Contact & Social Links */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
+        {/* 1. ព័ត៌មានកម្មវិធី (App Information) */}
+        <section className="rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] overflow-hidden">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-[#E5E5E5] dark:border-[#272727]">
+            <h2 className="text-sm sm:text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
+              {copy.aboutAppInfoTitle}
             </h2>
-            <span className="text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums">
-              {watchHistory.length}
-            </span>
           </div>
-          {watchHistory.length > 0 && (
-            <button
-              type="button"
-              onClick={onClearHistory}
-              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full bg-[#F2F2F2] dark:bg-[#272727] hover:bg-[#E5E5E5] dark:hover:bg-[#3F3F3F] text-xs font-medium text-[#0F0F0F] dark:text-[#F1F1F1] transition-colors cursor-pointer"
+
+          <div className="px-4 sm:px-5 py-4 flex items-center gap-3.5 border-b border-[#E5E5E5] dark:border-[#272727]">
+            <img
+              src={ABOUT_CONFIG.logoPath}
+              alt={ABOUT_CONFIG.appName}
+              width={56}
+              height={56}
+              className="w-14 h-14 rounded-2xl object-contain shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-base sm:text-lg font-extrabold tracking-tight text-[#0F0F0F] dark:text-[#F1F1F1] truncate">
+                {ABOUT_CONFIG.appName}
+              </p>
+              <p className="text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA] truncate">
+                {copy.youSubtitle}
+              </p>
+            </div>
+          </div>
+
+          <dl className="divide-y divide-[#E5E5E5] dark:divide-[#272727]">
+            <div className="min-h-[48px] px-4 sm:px-5 py-3 flex items-center justify-between gap-4">
+              <dt className="text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]">
+                {copy.aboutAppNameLabel}
+              </dt>
+              <dd className="text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1]">
+                {ABOUT_CONFIG.appName}
+              </dd>
+            </div>
+            <div className="min-h-[48px] px-4 sm:px-5 py-3 flex items-center justify-between gap-4">
+              <dt className="text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]">
+                {copy.aboutVersionLabel}
+              </dt>
+              <dd className="text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] tabular-nums">
+                {ABOUT_CONFIG.version}
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        {/* 2. ទំនាក់ទំនង (Contact & Social Links) */}
+        <section className="rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] overflow-hidden">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-[#E5E5E5] dark:border-[#272727]">
+            <h2 className="text-sm sm:text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
+              {copy.aboutContactTitle}
+            </h2>
+          </div>
+
+          <div className="divide-y divide-[#E5E5E5] dark:divide-[#272727]">
+            {/* Website */}
+            <a
+              href={ABOUT_CONFIG.websiteUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[58px] px-4 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#E8E8E8] dark:hover:bg-[#222222] transition-colors"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{copy.clearHistory}</span>
-            </button>
-          )}
-        </div>
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-white dark:bg-[#242424] border border-[#E5E5E5] dark:border-[#2F2F2F] flex items-center justify-center text-[#0F0F0F] dark:text-[#F1F1F1] shrink-0">
+                  <Globe className="w-4 h-4" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1]">
+                    {copy.aboutWebsiteLabel}
+                  </span>
+                  <span className="block text-xs text-[#606060] dark:text-[#AAAAAA] truncate">
+                    {formatDisplayUrl(ABOUT_CONFIG.websiteUrl)}
+                  </span>
+                </span>
+              </span>
+              <ExternalLink className="w-4 h-4 text-[#606060] dark:text-[#AAAAAA] shrink-0" />
+            </a>
 
-        {watchHistory.length === 0 ? (
-          <p className="rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]">
-            {copy.emptyHistory}
-          </p>
-        ) : (
-          <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
-            {watchHistory.map((item) => (
-              <div key={item.id} className="relative w-44 sm:w-52 shrink-0 group">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onWatchVideo(
-                      toPlayableVideo({
-                        videoId: item.videoId,
-                        title: item.title,
-                        channelId: item.channelId,
-                        channelTitle: item.channelTitle,
-                        thumbnailUrl: item.thumbnailUrl,
-                        duration: item.duration,
-                        timestamp: item.watchedAt,
-                      })
-                    )
-                  }
-                  className="w-full text-left cursor-pointer"
-                >
-                  <VideoThumbnail
-                    src={item.thumbnailUrl}
-                    alt={item.title}
-                    videoId={item.videoId}
-                    duration={item.duration}
-                    className="w-full aspect-video rounded-xl"
-                  />
-                  <p className="mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug">
-                    {item.title}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate">
-                    {item.channelTitle}
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  aria-label="Remove"
-                  onClick={() => onRemoveHistoryItem(item.videoId)}
-                  className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/75 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
+            {/* Facebook */}
+            <a
+              href={ABOUT_CONFIG.facebookUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[58px] px-4 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#E8E8E8] dark:hover:bg-[#222222] transition-colors"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-[#1877F2]/10 dark:bg-[#1877F2]/15 border border-[#1877F2]/20 flex items-center justify-center text-[#1877F2] shrink-0">
+                  <FacebookIcon className="w-4 h-4" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1]">
+                    {copy.aboutFacebookLabel}
+                  </span>
+                  <span className="block text-xs text-[#606060] dark:text-[#AAAAAA] truncate">
+                    {formatDisplayUrl(ABOUT_CONFIG.facebookUrl)}
+                  </span>
+                </span>
+              </span>
+              <ExternalLink className="w-4 h-4 text-[#606060] dark:text-[#AAAAAA] shrink-0" />
+            </a>
+
+            {/* Telegram */}
+            <a
+              href={ABOUT_CONFIG.telegramUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[58px] px-4 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#E8E8E8] dark:hover:bg-[#222222] transition-colors"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-[#229ED9]/10 dark:bg-[#229ED9]/15 border border-[#229ED9]/20 flex items-center justify-center text-[#229ED9] shrink-0">
+                  <TelegramIcon className="w-4 h-4" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1]">
+                    {copy.aboutTelegramLabel}
+                  </span>
+                  <span className="block text-xs text-[#606060] dark:text-[#AAAAAA] truncate">
+                    {formatDisplayUrl(ABOUT_CONFIG.telegramUrl)}
+                  </span>
+                </span>
+              </span>
+              <ExternalLink className="w-4 h-4 text-[#606060] dark:text-[#AAAAAA] shrink-0" />
+            </a>
           </div>
-        )}
-      </section>
+        </section>
+      </div>
 
-      {/* Watch Later Horizontal Carousel */}
-      <section className="space-y-3">
-        <div className="flex items-center gap-2.5">
-          <Clock className="w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" />
-          <h2 className="text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
-            {copy.watchLaterTitle}
-          </h2>
-          <span className="text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums">
-            {watchLater.length}
-          </span>
-        </div>
-
-        {watchLater.length === 0 ? (
-          <p className="rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]">
-            {copy.emptyWatchLater}
-          </p>
-        ) : (
-          <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
-            {watchLater.map((item) => (
-              <div key={item.id} className="relative w-44 sm:w-52 shrink-0 group">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onWatchVideo(
-                      toPlayableVideo({
-                        videoId: item.videoId,
-                        title: item.title,
-                        channelId: item.channelId,
-                        channelTitle: item.channelTitle,
-                        thumbnailUrl: item.thumbnailUrl,
-                        duration: item.duration,
-                        timestamp: item.addedAt,
-                      })
-                    )
-                  }
-                  className="w-full text-left cursor-pointer"
-                >
-                  <VideoThumbnail
-                    src={item.thumbnailUrl}
-                    alt={item.title}
-                    videoId={item.videoId}
-                    duration={item.duration}
-                    className="w-full aspect-video rounded-xl"
-                  />
-                  <p className="mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug">
-                    {item.title}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate">
-                    {item.channelTitle}
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  aria-label={copy.removeWatchLater}
-                  onClick={() => onRemoveWatchLater(item.videoId)}
-                  className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/75 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Liked Videos Horizontal Carousel */}
-      <section className="space-y-3">
-        <div className="flex items-center gap-2.5">
-          <ThumbsUp className="w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" />
-          <h2 className="text-base sm:text-lg font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
-            {copy.likedVideosTitle}
-          </h2>
-          <span className="text-xs text-[#606060] dark:text-[#AAAAAA] tabular-nums">
-            {likedVideos.length}
-          </span>
-        </div>
-
-        {likedVideos.length === 0 ? (
-          <p className="rounded-xl bg-[#F2F2F2] dark:bg-[#181818] px-4 py-6 text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA]">
-            {copy.emptyLikedVideos}
-          </p>
-        ) : (
-          <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
-            {likedVideos.map((video) => (
-              <button
-                key={video.id}
-                type="button"
-                onClick={() => onWatchVideo(video)}
-                className="w-44 sm:w-52 shrink-0 text-left group cursor-pointer"
-              >
-                <VideoThumbnail
-                  src={video.thumbnailUrl}
-                  alt={lang === 'km' && video.titleKm ? video.titleKm : video.title}
-                  videoId={video.id}
-                  duration={video.duration}
-                  className="w-full aspect-video rounded-xl"
-                />
-                <p className="mt-2 text-xs sm:text-sm font-semibold text-[#0F0F0F] dark:text-[#F1F1F1] line-clamp-2 leading-snug">
-                  {lang === 'km' && video.titleKm ? video.titleKm : video.title}
-                </p>
-                <p className="mt-0.5 text-[11px] text-[#606060] dark:text-[#AAAAAA] truncate">
-                  {video.channelTitle}
-                </p>
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* App Settings & Install PWA / Download Android APK */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2">
+      {/* 3. ការកំណត់ & ទាញយកកម្មវិធី (Settings & App Downloads) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {/* App Settings */}
-        <section className="rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] p-5 space-y-4">
+        <section className="rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] p-4 sm:p-5 space-y-3">
           <div className="flex items-center gap-2.5">
             <Settings className="w-5 h-5 text-[#0F0F0F] dark:text-[#F1F1F1]" />
-            <h2 className="text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
+            <h2 className="text-sm sm:text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
               {copy.settingsTitle}
             </h2>
           </div>
@@ -425,7 +293,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </span>
             </button>
 
-            {/* Language Toggle (Single Full-Size National Flag Badge) */}
+            {/* Language Toggle */}
             <div className="w-full min-h-[48px] py-2.5 flex items-center justify-between gap-3">
               <span className="inline-flex items-center gap-3 text-sm font-medium text-[#0F0F0F] dark:text-[#F1F1F1]">
                 <Globe className="w-4 h-4 text-[#606060] dark:text-[#AAAAAA]" />
@@ -442,12 +310,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </section>
 
         {/* Unified Multi-Platform App Downloads (PWA, Android APK, iOS IPA, Windows, Mac) */}
-        <section className="rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] p-5 flex flex-col justify-between gap-4">
+        <section className="rounded-2xl bg-[#F2F2F2] dark:bg-[#181818] border border-[#E5E5E5] dark:border-[#272727] p-4 sm:p-5 flex flex-col justify-between gap-4">
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
-              <Smartphone className="w-5 h-5 text-[#FF0000]" />
-              <h2 className="text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
-                {lang === 'km' ? 'ទាញយកកម្មវិធី CamTube' : 'Download CamTube'}
+              <img
+                src={ABOUT_CONFIG.logoPath}
+                alt={ABOUT_CONFIG.appName}
+                width={28}
+                height={28}
+                className="w-7 h-7 rounded-lg object-contain shrink-0"
+              />
+              <h2 className="text-sm sm:text-base font-bold text-[#0F0F0F] dark:text-[#F1F1F1]">
+                {lang === 'km' ? `ទាញយកកម្មវិធី ${ABOUT_CONFIG.appName}` : `Download ${ABOUT_CONFIG.appName}`}
               </h2>
             </div>
             <p className="text-xs sm:text-sm text-[#606060] dark:text-[#AAAAAA] leading-relaxed">
@@ -460,6 +334,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <AppDownloadSuite lang={lang} />
         </section>
       </div>
+
+      {/* 4. Footer */}
+      <footer className="pt-5 border-t border-[#E5E5E5] dark:border-[#272727] text-center">
+        <p className="text-xs text-[#606060] dark:text-[#AAAAAA]">
+          {ABOUT_CONFIG.copyright}
+        </p>
+      </footer>
     </div>
   );
 };

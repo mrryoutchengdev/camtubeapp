@@ -66,7 +66,11 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({
 
     let active = true;
     setLoading(true);
-    Promise.allSettled(targets.map((sub) => fetchChannelUploads(sub.channelId)))
+    Promise.allSettled(
+      targets.map((sub) =>
+        fetchChannelUploads(sub.channelId, { channelTitle: sub.channelTitle })
+      )
+    )
       .then((results) => {
         if (!active) return;
         const merged: YouTubeVideo[] = [];

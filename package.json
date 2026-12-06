@@ -33,6 +33,7 @@
       "electron/**/*"
     ],
     "win": {
+      "icon": "public/favicon.ico",
       "target": [
         {
           "target": "nsis",
@@ -48,6 +49,7 @@
       "allowToChangeInstallationDirectory": true
     },
     "mac": {
+      "icon": "public/pwa-512x512.png",
       "category": "public.app-category.video",
       "target": [
         {

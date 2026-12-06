@@ -5,19 +5,18 @@ import {
   Flame,
   FolderPlus,
   Home,
+  Info,
   ListVideo,
   Loader2,
   Menu,
   Mic,
   MicOff,
   Moon,
-  Play,
   Plus,
   RefreshCw,
   Search,
   Sun,
   Tv,
-  User as UserIcon,
   X,
 } from 'lucide-react';
 import { ChannelPageView } from './components/ChannelPageView.tsx';
@@ -36,6 +35,7 @@ import {
   addLocalPlaylistItem,
   addToWatchLater,
   captureClientSearchKeyword,
+  clearClientChannelCache,
   clearClientFeedCache,
   clearSearchHistory,
   clearWatchHistory,
@@ -44,6 +44,8 @@ import {
   fetchLocalState,
   fetchSearchSuggestions,
   fetchShortsPage,
+  fetchVideoById,
+  fetchYouTubePlaylistItems,
   getLocalAutocompleteSuggestions,
   getOrCreateClientUserKey,
   isRegularLongFormVideo,
@@ -71,11 +73,19 @@ import {
 } from './lib/interestTracker.ts';
 import { startOfflineQueueAutoSync } from './lib/offlineQueue.ts';
 import { lockAppToPortrait } from './lib/orientationLock.ts';
+import {
+  consumeAndroidPendingShare,
+  parseIncomingSharePayload,
+  readPwaShareFromLocation,
+  type IncomingSharePayload,
+} from './lib/shareTarget.ts';
 import { clearWatchProgress } from './lib/watchProgress.ts';
 import { CATEGORY_LABELS, formatCompactNumber, HOME_CATEGORY_CHIPS, t } from './lib/i18n.ts';
 import type {
+  ChannelContentTab,
   ChannelMetadata,
   ChannelPlaylistItem,
+  ChannelSortOrder,
   Language,
   PlaylistRecord,
   RatingState,
@@ -147,11 +157,41 @@ export default function App() {
   const [channelMeta, setChannelMeta] = useState<ChannelMetadata | null>(null);
   const [channelVideos, setChannelVideos] = useState<YouTubeVideo[]>([]);
   const [channelPlaylists, setChannelPlaylists] = useState<ChannelPlaylistItem[]>([]);
+  const [channelTab, setChannelTab] = useState<ChannelContentTab>('all');
+  const [channelSort, setChannelSort] = useState<ChannelSortOrder>('latest');
   const [channelNextPageToken, setChannelNextPageToken] = useState<string | null>(null);
   const [channelHasMore, setChannelHasMore] = useState(false);
   const [loadingChannel, setLoadingChannel] = useState(false);
   const [loadingMoreChannel, setLoadingMoreChannel] = useState(false);
+  const [backgroundLoadingChannel, setBackgroundLoadingChannel] = useState(false);
   const [channelRefreshTick, setChannelRefreshTick] = useState(0);
+  const channelVideosRef = useRef<YouTubeVideo[]>([]);
+  channelVideosRef.current = channelVideos;
+  const channelPagesCacheRef = useRef<
+    Map<
+      string,
+      {
+        videos: YouTubeVideo[];
+        nextPageToken: string | null;
+        hasMore: boolean;
+        cachedAt: number;
+      }
+    >
+  >(new Map());
+  const channelMetaCacheRef = useRef<
+    Map<
+      string,
+      {
+        meta: ChannelMetadata;
+        playlists: ChannelPlaylistItem[];
+        cachedAt: number;
+      }
+    >
+  >(new Map());
+  const activeChannelQueryKeyRef = useRef<string>('');
+  const lastConsumedChannelRefreshTickRef = useRef<number>(0);
+  const channelBgBatchCountRef = useRef<Record<string, number>>({});
+  const channelBatchInFlightRef = useRef<boolean>(false);
   const [channelNotifications, setChannelNotifications] = useState<Record<string, boolean>>(() => {
     try {
       const raw = window.localStorage.getItem(CHANNEL_NOTIFY_STORAGE_KEY);
@@ -384,35 +424,201 @@ export default function App() {
     };
   }, [committedQuery, category, mergeDetectedShorts]);
 
-  // Dedicated Full Channel Loader (fetches ALL videos: Long Videos, Vlogs, Shorts + Playlists + Channel Metadata without omission)
+  // Dedicated Full Channel Loader (paginated per tab & sort with in-memory cache so switching tabs/returning never refetches)
   useEffect(() => {
     if (!activeChannelFilter) return;
+
+    const CHANNEL_CACHE_TTL_MS = 10 * 60_000;
+    const channelId = activeChannelFilter.channelId;
+    const isExplicitRefresh =
+      channelRefreshTick > 0 && channelRefreshTick !== lastConsumedChannelRefreshTickRef.current;
+    if (isExplicitRefresh) {
+      lastConsumedChannelRefreshTickRef.current = channelRefreshTick;
+    }
+
+    const cachedMetaEntry = !isExplicitRefresh ? channelMetaCacheRef.current.get(channelId) : undefined;
+    const hasFreshMeta = Boolean(
+      cachedMetaEntry && Date.now() - cachedMetaEntry.cachedAt < CHANNEL_CACHE_TTL_MS
+    );
+
+    // If user switched to Playlists tab and channel metadata/playlists are already loaded, avoid redundant fetches
+    if (channelTab === 'playlists' && hasFreshMeta && cachedMetaEntry) {
+      setChannelMeta(cachedMetaEntry.meta);
+      setChannelPlaylists(cachedMetaEntry.playlists);
+      setLoadingChannel(false);
+      return;
+    }
+
+    const effectiveTab: Exclude<ChannelContentTab, 'playlists'> =
+      channelTab === 'playlists' ? 'all' : channelTab;
+    const cacheKey = `${channelId}|${effectiveTab}|${channelSort}`;
+    activeChannelQueryKeyRef.current = cacheKey;
+
+    if (!isExplicitRefresh) {
+      if (hasFreshMeta && cachedMetaEntry) {
+        setChannelMeta(cachedMetaEntry.meta);
+        setChannelPlaylists(cachedMetaEntry.playlists);
+      }
+      const cachedPage = channelPagesCacheRef.current.get(cacheKey);
+      if (cachedPage && Date.now() - cachedPage.cachedAt < CHANNEL_CACHE_TTL_MS) {
+        setChannelVideos(cachedPage.videos);
+        setChannelNextPageToken(cachedPage.nextPageToken);
+        setChannelHasMore(cachedPage.hasMore);
+        setLoadingChannel(false);
+        return;
+      }
+
+      // If the complete catalog for this channel+tab is already cached in another sort order, sort ALL fetched videos instantaneously!
+      const altSorts: ChannelSortOrder[] = ['latest', 'popular', 'oldest'];
+      for (const alt of altSorts) {
+        if (alt === channelSort) continue;
+        const completeCandidate = channelPagesCacheRef.current.get(`${channelId}|${effectiveTab}|${alt}`);
+        if (
+          completeCandidate &&
+          !completeCandidate.hasMore &&
+          completeCandidate.videos.length > 0 &&
+          Date.now() - completeCandidate.cachedAt < CHANNEL_CACHE_TTL_MS
+        ) {
+          const sortedAll = [...completeCandidate.videos].sort((a, b) => {
+            if (channelSort === 'popular') return (b.viewCount || 0) - (a.viewCount || 0);
+            if (channelSort === 'oldest') {
+              return (Date.parse(a.publishedAt) || 0) - (Date.parse(b.publishedAt) || 0);
+            }
+            return (Date.parse(b.publishedAt) || 0) - (Date.parse(a.publishedAt) || 0);
+          });
+          channelPagesCacheRef.current.set(cacheKey, {
+            videos: sortedAll,
+            nextPageToken: null,
+            hasMore: false,
+            cachedAt: completeCandidate.cachedAt,
+          });
+          setChannelVideos(sortedAll);
+          setChannelNextPageToken(null);
+          setChannelHasMore(false);
+          setLoadingChannel(false);
+          return;
+        }
+      }
+    }
+
     let active = true;
     setLoadingChannel(true);
     setChannelVideos([]);
-    setChannelPlaylists([]);
-    setChannelMeta(null);
+    if (!hasFreshMeta || isExplicitRefresh) {
+      setChannelPlaylists([]);
+      setChannelMeta(null);
+    }
     setChannelNextPageToken(null);
     setChannelHasMore(false);
 
-    fetchChannelUploads(activeChannelFilter.channelId, {
-      channelTitle: activeChannelFilter.channelTitle,
-      refresh: channelRefreshTick > 0,
-    })
-      .then(async (res) => {
-        if (!active) return;
-        setChannelMeta(res.channel);
-        setChannelPlaylists(res.playlists);
+    const mergeChannelMeta = (
+      prevMeta: ChannelMetadata | null,
+      incoming: ChannelMetadata,
+      loadedCount: number
+    ): ChannelMetadata => ({
+      channelId,
+      channelTitle: incoming.channelTitle || prevMeta?.channelTitle || activeChannelFilter.channelTitle,
+      avatarUrl: incoming.avatarUrl || prevMeta?.avatarUrl || activeChannelFilter.channelAvatarUrl || '',
+      bannerUrl: incoming.bannerUrl || prevMeta?.bannerUrl || '',
+      subscriberCount:
+        incoming.subscriberCount || prevMeta?.subscriberCount || activeChannelFilter.subscriberCount || '',
+      totalVideoCount: Math.max(
+        prevMeta?.totalVideoCount || 0,
+        incoming.totalVideoCount || 0,
+        loadedCount
+      ),
+      description: incoming.description || prevMeta?.description || '',
+      uploadsPlaylistId:
+        incoming.uploadsPlaylistId ||
+        prevMeta?.uploadsPlaylistId ||
+        activeChannelFilter.uploadsPlaylistId ||
+        (channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : channelId),
+    });
 
-        if (res.items.length > 0) {
-          setChannelVideos(res.items);
-          setChannelNextPageToken(res.nextPageToken ?? null);
-          setChannelHasMore(Boolean(res.hasMore && res.nextPageToken));
-          mergeDetectedShorts(res.items);
+    (async () => {
+      try {
+        let res = await fetchChannelUploads(channelId, {
+          channelTitle: activeChannelFilter.channelTitle,
+          tab: effectiveTab,
+          sort: channelSort,
+          refresh: isExplicitRefresh,
+        });
+        if (!active) return;
+
+        const seenIds = new Set<string>();
+        const collected: YouTubeVideo[] = [];
+        for (const item of res.items) {
+          if (!seenIds.has(item.id)) {
+            seenIds.add(item.id);
+            collected.push(item);
+          }
+        }
+
+        let nextCursor = res.nextPageToken ?? null;
+        let moreAvailable = Boolean(res.hasMore && res.nextPageToken);
+        let latestMeta = mergeChannelMeta(
+          hasFreshMeta && cachedMetaEntry ? cachedMetaEntry.meta : null,
+          res.channel,
+          collected.length
+        );
+        const resolvedPlaylists =
+          res.playlists.length > 0
+            ? res.playlists
+            : hasFreshMeta && cachedMetaEntry
+              ? cachedMetaEntry.playlists
+              : [];
+
+        // If a filtered tab (e.g. long_videos/vlogs) returned 0 items on page 1 but more pages exist, auto-advance up to 2 pages
+        for (
+          let extra = 0;
+          extra < 2 && collected.length === 0 && moreAvailable && nextCursor && active;
+          extra += 1
+        ) {
+          res = await fetchChannelUploads(channelId, {
+            channelTitle: activeChannelFilter.channelTitle,
+            tab: effectiveTab,
+            sort: channelSort,
+            pageToken: nextCursor,
+          });
+          if (!active) return;
+          for (const item of res.items) {
+            if (!seenIds.has(item.id)) {
+              seenIds.add(item.id);
+              collected.push(item);
+            }
+          }
+          nextCursor = res.nextPageToken ?? null;
+          moreAvailable = Boolean(res.hasMore && res.nextPageToken);
+          latestMeta = mergeChannelMeta(latestMeta, res.channel, collected.length);
+        }
+
+        if (!active) return;
+
+        if (collected.length > 0 || moreAvailable || effectiveTab !== 'all' || channelSort !== 'latest') {
+          setChannelMeta(latestMeta);
+          setChannelPlaylists(resolvedPlaylists);
+          setChannelVideos(collected);
+          setChannelNextPageToken(nextCursor);
+          setChannelHasMore(moreAvailable);
+
+          channelMetaCacheRef.current.set(channelId, {
+            meta: latestMeta,
+            playlists: resolvedPlaylists,
+            cachedAt: Date.now(),
+          });
+          channelPagesCacheRef.current.set(cacheKey, {
+            videos: collected,
+            nextPageToken: nextCursor,
+            hasMore: moreAvailable,
+            cachedAt: Date.now(),
+          });
+          if (collected.length > 0) {
+            mergeDetectedShorts(collected);
+          }
           return;
         }
 
-        // Live search fallback only if direct channel fetch returned 0 items (still preserves ALL items including Shorts)
+        // Live search fallback only if direct All/Latest channel fetch returned 0 items with no pagination token
         const searchFallback = await searchVideos(activeChannelFilter.channelTitle, 'all', {
           refresh: true,
         });
@@ -424,77 +630,244 @@ export default function App() {
           }
         }
         const allFallback = Array.from(mergedFallbackMap.values());
+        const fallbackMeta = mergeChannelMeta(latestMeta, res.channel, allFallback.length);
         setChannelVideos(allFallback);
-        setChannelMeta((prev) => ({
-          channelId: activeChannelFilter.channelId,
-          channelTitle: prev?.channelTitle || activeChannelFilter.channelTitle,
-          avatarUrl: prev?.avatarUrl || activeChannelFilter.channelAvatarUrl || '',
-          bannerUrl: prev?.bannerUrl || '',
-          subscriberCount: prev?.subscriberCount || activeChannelFilter.subscriberCount || '',
-          totalVideoCount: Math.max(prev?.totalVideoCount || 0, allFallback.length),
-          description: prev?.description || '',
-          uploadsPlaylistId:
-            prev?.uploadsPlaylistId || activeChannelFilter.uploadsPlaylistId || '',
-        }));
+        setChannelMeta(fallbackMeta);
+        setChannelPlaylists(resolvedPlaylists);
+        channelMetaCacheRef.current.set(channelId, {
+          meta: fallbackMeta,
+          playlists: resolvedPlaylists,
+          cachedAt: Date.now(),
+        });
+        channelPagesCacheRef.current.set(cacheKey, {
+          videos: allFallback,
+          nextPageToken: null,
+          hasMore: false,
+          cachedAt: Date.now(),
+        });
         mergeDetectedShorts(allFallback);
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!active) return;
         notify(err instanceof Error ? err.message : 'Failed loading channel videos', 'error');
-      })
-      .finally(() => {
+      } finally {
         if (active) setLoadingChannel(false);
-      });
+      }
+    })();
 
     return () => {
       active = false;
     };
-  }, [activeChannelFilter, channelRefreshTick, mergeDetectedShorts]);
+  }, [activeChannelFilter, channelTab, channelSort, channelRefreshTick, mergeDetectedShorts]);
 
   const handleLoadMoreChannelVideos = useCallback(async () => {
     if (
       !activeChannelFilter ||
+      channelTab === 'playlists' ||
       loadingChannel ||
       loadingMoreChannel ||
+      channelBatchInFlightRef.current ||
       !channelHasMore ||
       !channelNextPageToken
     ) {
       return;
     }
+
+    const channelId = activeChannelFilter.channelId;
+    const effectiveTab: Exclude<ChannelContentTab, 'playlists'> = channelTab;
+    const requestKey = `${channelId}|${effectiveTab}|${channelSort}`;
+    channelBatchInFlightRef.current = true;
     setLoadingMoreChannel(true);
     try {
-      const res = await fetchChannelUploads(activeChannelFilter.channelId, {
-        channelTitle: activeChannelFilter.channelTitle,
-        pageToken: channelNextPageToken,
-      });
-      if (res.items.length > 0) {
-        setChannelVideos((prev) => {
-          const seen = new Set(prev.map((v) => v.id));
-          const additions = res.items.filter((item) => !seen.has(item.id));
-          const combined = additions.length > 0 ? [...prev, ...additions] : prev;
-          setChannelMeta((metaPrev) =>
-            metaPrev
-              ? {
-                  ...metaPrev,
-                  totalVideoCount: Math.max(metaPrev.totalVideoCount, combined.length),
-                }
-              : metaPrev
-          );
-          return combined;
+      let cursorToken: string | null = channelNextPageToken;
+      let cursorHasMore = true;
+      const baseList = channelVideosRef.current;
+      const existingIds = new Set(baseList.map((v) => v.id));
+      const newAdditions: YouTubeVideo[] = [];
+      let highestServerTotal = channelMeta?.totalVideoCount || 0;
+
+      // Auto-skip up to 2 duplicate/empty filtered pages so Infinite Scroll continues smoothly
+      for (let attempt = 0; attempt < 3 && cursorToken && cursorHasMore; attempt += 1) {
+        const res = await fetchChannelUploads(channelId, {
+          channelTitle: activeChannelFilter.channelTitle,
+          tab: effectiveTab,
+          sort: channelSort,
+          pageToken: cursorToken,
         });
-        mergeDetectedShorts(res.items);
+        if (activeChannelQueryKeyRef.current !== requestKey) return;
+
+        highestServerTotal = Math.max(highestServerTotal, res.channel?.totalVideoCount || 0);
+        for (const item of res.items) {
+          if (!existingIds.has(item.id)) {
+            existingIds.add(item.id);
+            newAdditions.push(item);
+          }
+        }
+        cursorToken = res.nextPageToken ?? null;
+        cursorHasMore = Boolean(res.hasMore && res.nextPageToken);
+        if (newAdditions.length > 0) break;
       }
-      setChannelNextPageToken(res.nextPageToken ?? null);
-      setChannelHasMore(Boolean(res.hasMore && res.nextPageToken));
+
+      if (activeChannelQueryKeyRef.current !== requestKey) return;
+
+      const combined = newAdditions.length > 0 ? [...baseList, ...newAdditions] : baseList;
+      if (newAdditions.length > 0) {
+        setChannelVideos(combined);
+        mergeDetectedShorts(newAdditions);
+      }
+      setChannelNextPageToken(cursorToken);
+      setChannelHasMore(cursorHasMore);
+
+      channelPagesCacheRef.current.set(requestKey, {
+        videos: combined,
+        nextPageToken: cursorToken,
+        hasMore: cursorHasMore,
+        cachedAt: Date.now(),
+      });
+
+      setChannelMeta((metaPrev) => {
+        if (!metaPrev) return metaPrev;
+        const updatedMeta = {
+          ...metaPrev,
+          totalVideoCount: Math.max(metaPrev.totalVideoCount, highestServerTotal, combined.length),
+        };
+        const existingMetaCache = channelMetaCacheRef.current.get(channelId);
+        channelMetaCacheRef.current.set(channelId, {
+          meta: updatedMeta,
+          playlists: existingMetaCache?.playlists ?? channelPlaylists,
+          cachedAt: Date.now(),
+        });
+        return updatedMeta;
+      });
     } catch {
-      setChannelHasMore(false);
+      if (activeChannelQueryKeyRef.current === requestKey) {
+        setChannelHasMore(false);
+      }
     } finally {
+      channelBatchInFlightRef.current = false;
       setLoadingMoreChannel(false);
     }
   }, [
     activeChannelFilter,
     channelHasMore,
+    channelMeta,
     channelNextPageToken,
+    channelPlaylists,
+    channelSort,
+    channelTab,
+    loadingChannel,
+    loadingMoreChannel,
+    mergeDetectedShorts,
+  ]);
+
+  // Automatic Background Batch Loader: after instant Page 1 display, smoothly fetches subsequent batches
+  // (up to 15 batches ≈ 600–800 videos automatically) while Infinite Scroll handles 1,000–5,000+ mega-channels.
+  useEffect(() => {
+    if (
+      !activeChannelFilter ||
+      channelTab === 'playlists' ||
+      loadingChannel ||
+      loadingMoreChannel ||
+      !channelHasMore ||
+      !channelNextPageToken
+    ) {
+      setBackgroundLoadingChannel(false);
+      return;
+    }
+
+    const MAX_AUTO_BG_BATCHES = 15;
+    const channelId = activeChannelFilter.channelId;
+    const effectiveTab: Exclude<ChannelContentTab, 'playlists'> = channelTab;
+    const requestKey = `${channelId}|${effectiveTab}|${channelSort}`;
+    const batchesDone = channelBgBatchCountRef.current[requestKey] ?? 0;
+
+    if (batchesDone >= MAX_AUTO_BG_BATCHES) {
+      setBackgroundLoadingChannel(false);
+      return;
+    }
+
+    let cancelled = false;
+    setBackgroundLoadingChannel(true);
+
+    const timer = window.setTimeout(async () => {
+      if (
+        cancelled ||
+        activeChannelQueryKeyRef.current !== requestKey ||
+        channelBatchInFlightRef.current
+      ) {
+        return;
+      }
+
+      channelBatchInFlightRef.current = true;
+      try {
+        const res = await fetchChannelUploads(channelId, {
+          channelTitle: activeChannelFilter.channelTitle,
+          tab: effectiveTab,
+          sort: channelSort,
+          pageToken: channelNextPageToken,
+        });
+        if (cancelled || activeChannelQueryKeyRef.current !== requestKey) return;
+
+        channelBgBatchCountRef.current[requestKey] = batchesDone + 1;
+        const baseList = channelVideosRef.current;
+        const existingIds = new Set(baseList.map((v) => v.id));
+        const additions = res.items.filter((item) => !existingIds.has(item.id));
+        const combined = additions.length > 0 ? [...baseList, ...additions] : baseList;
+        const nextCursor = res.nextPageToken ?? null;
+        const moreAvailable = Boolean(res.hasMore && res.nextPageToken);
+
+        if (additions.length > 0) {
+          setChannelVideos(combined);
+          mergeDetectedShorts(additions);
+        }
+        setChannelNextPageToken(nextCursor);
+        setChannelHasMore(moreAvailable);
+
+        channelPagesCacheRef.current.set(requestKey, {
+          videos: combined,
+          nextPageToken: nextCursor,
+          hasMore: moreAvailable,
+          cachedAt: Date.now(),
+        });
+
+        const serverTotal = res.channel?.totalVideoCount || 0;
+        setChannelMeta((metaPrev) => {
+          if (!metaPrev) return metaPrev;
+          const updatedMeta = {
+            ...metaPrev,
+            totalVideoCount: Math.max(metaPrev.totalVideoCount, serverTotal, combined.length),
+          };
+          const existingMetaCache = channelMetaCacheRef.current.get(channelId);
+          channelMetaCacheRef.current.set(channelId, {
+            meta: updatedMeta,
+            playlists: existingMetaCache?.playlists ?? channelPlaylists,
+            cachedAt: Date.now(),
+          });
+          return updatedMeta;
+        });
+
+        if (!moreAvailable || batchesDone + 1 >= MAX_AUTO_BG_BATCHES) {
+          setBackgroundLoadingChannel(false);
+        }
+      } catch {
+        if (!cancelled && activeChannelQueryKeyRef.current === requestKey) {
+          setBackgroundLoadingChannel(false);
+        }
+      } finally {
+        channelBatchInFlightRef.current = false;
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeChannelFilter,
+    channelHasMore,
+    channelNextPageToken,
+    channelPlaylists,
+    channelSort,
+    channelTab,
     loadingChannel,
     loadingMoreChannel,
     mergeDetectedShorts,
@@ -823,12 +1196,34 @@ export default function App() {
       if (activeVideo) {
         setPlayerMinimized(true);
       }
+      setChannelTab('all');
+      setChannelSort('latest');
       setChannelRefreshTick(0);
+      lastConsumedChannelRefreshTickRef.current = 0;
       setActiveChannelFilter(channel);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [activeChannelFilter, activeTab, activeVideo, playerMinimized]
   );
+
+  const handleRefreshChannel = useCallback(() => {
+    if (!activeChannelFilter) return;
+    const channelId = activeChannelFilter.channelId;
+    const prefix = `${channelId}|`;
+    for (const key of Array.from(channelPagesCacheRef.current.keys())) {
+      if (key.startsWith(prefix)) {
+        channelPagesCacheRef.current.delete(key);
+      }
+    }
+    for (const key of Object.keys(channelBgBatchCountRef.current)) {
+      if (key.startsWith(prefix)) {
+        delete channelBgBatchCountRef.current[key];
+      }
+    }
+    channelMetaCacheRef.current.delete(channelId);
+    clearClientChannelCache(channelId);
+    setChannelRefreshTick((n) => n + 1);
+  }, [activeChannelFilter]);
 
   const handleBackFromChannel = useCallback(() => {
     const prev = channelReturnStackRef.current.pop();
@@ -1179,6 +1574,106 @@ export default function App() {
   const executeSearchRef = useRef(executeSearch);
   executeSearchRef.current = executeSearch;
 
+  const handleWatchVideoRef = useRef(handleWatchVideo);
+  handleWatchVideoRef.current = handleWatchVideo;
+
+  const handleSelectChannelRef = useRef(handleSelectChannel);
+  handleSelectChannelRef.current = handleSelectChannel;
+
+  const langRef = useRef(lang);
+  langRef.current = lang;
+
+  const activeVideoRef = useRef(activeVideo);
+  activeVideoRef.current = activeVideo;
+
+  const handleIncomingSharePayload = useCallback(
+    async (rawPayload: IncomingSharePayload | null | undefined) => {
+      const parsed = parseIncomingSharePayload(rawPayload);
+      if (!parsed) return;
+
+      const textCopy = t(langRef.current);
+
+      if (parsed.kind === 'video') {
+        notify(textCopy.sharedVideoOpening, 'success');
+        const resolved = await fetchVideoById(parsed.videoId, {
+          title: parsed.title,
+          isShort: parsed.isShort,
+        });
+        if (parsed.isShort || resolved.isShort) {
+          setActiveChannelFilter(null);
+          if (activeVideoRef.current) {
+            setPlayerMinimized(true);
+          }
+          setShorts((prev) => [
+            { ...resolved, isShort: true },
+            ...prev.filter((item) => item.id !== resolved.id),
+          ]);
+          setInitialShortId(resolved.id);
+          setActiveTab('shorts');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } else {
+          setActiveChannelFilter(null);
+          handleWatchVideoRef.current(resolved);
+        }
+        return;
+      }
+
+      if (parsed.kind === 'channel') {
+        notify(textCopy.sharedChannelOpening, 'success');
+        if (parsed.channelId) {
+          handleSelectChannelRef.current({
+            channelId: parsed.channelId,
+            channelTitle: parsed.title || parsed.handle || 'Channel',
+          });
+        } else if (parsed.handle) {
+          executeSearchRef.current(parsed.handle);
+        }
+        return;
+      }
+
+      if (parsed.kind === 'playlist') {
+        notify(textCopy.sharedPlaylistOpening, 'success');
+        const playlistVideos = await fetchYouTubePlaylistItems(parsed.playlistId);
+        if (playlistVideos.length > 0) {
+          setActiveChannelFilter(null);
+          handleWatchVideoRef.current(playlistVideos[0]);
+        } else if (parsed.title) {
+          executeSearchRef.current(parsed.title);
+        } else {
+          executeSearchRef.current(parsed.playlistId);
+        }
+        return;
+      }
+
+      notify(textCopy.sharedSearchOpening, 'success');
+      executeSearchRef.current(parsed.query);
+    },
+    []
+  );
+
+  // Consume incoming shares from PWA Web Share Target URL params or Android ACTION_SEND intents
+  useEffect(() => {
+    window.__camtubeOnNativeShare = (payload: IncomingSharePayload) => {
+      void handleIncomingSharePayload(payload);
+    };
+
+    const pwaShare = readPwaShareFromLocation();
+    if (pwaShare) {
+      void handleIncomingSharePayload(pwaShare);
+    } else {
+      const androidShare = consumeAndroidPendingShare();
+      if (androidShare) {
+        void handleIncomingSharePayload(androidShare);
+      }
+    }
+
+    return () => {
+      if (window.__camtubeOnNativeShare) {
+        delete window.__camtubeOnNativeShare;
+      }
+    };
+  }, [handleIncomingSharePayload]);
+
   const handleVoiceError = useCallback(
     (code: VoiceSearchErrorCode) => {
       const text = t(lang);
@@ -1373,7 +1868,7 @@ export default function App() {
     { id: 'shorts', label: copy.navShorts, icon: <Flame className="w-5 h-5" /> },
     { id: 'subscriptions', label: copy.navSubscriptions, icon: <Tv className="w-5 h-5" /> },
     { id: 'playlists', label: copy.navPlaylists, icon: <ListVideo className="w-5 h-5" /> },
-    { id: 'you', label: copy.navYou, icon: <UserIcon className="w-5 h-5" /> },
+    { id: 'you', label: copy.navAboutUs, icon: <Info className="w-5 h-5" /> },
   ];
 
   // Persistent Miniplayer: NEVER destroy activeVideo when switching across ANY tab!
@@ -1445,9 +1940,13 @@ export default function App() {
               }}
               className="inline-flex items-center gap-2 py-1 pr-1 cursor-pointer"
             >
-              <span className="w-8 h-6 rounded-lg bg-[#FF0000] text-white flex items-center justify-center shadow-xs shrink-0">
-                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-              </span>
+              <img
+                src="/logo.png"
+                alt="CamTubeApp"
+                width={36}
+                height={36}
+                className="w-9 h-9 rounded-lg object-contain shadow-xs shrink-0"
+              />
               <span className="text-lg font-extrabold tracking-tight text-[#0F0F0F] dark:text-white whitespace-nowrap">
                 {copy.brand}
               </span>
@@ -2154,16 +2653,21 @@ export default function App() {
                 channelMeta={channelMeta}
                 videos={channelVideos}
                 playlists={channelPlaylists}
+                activeTab={channelTab}
+                sortOrder={channelSort}
                 loading={loadingChannel}
                 loadingMore={loadingMoreChannel}
+                backgroundLoading={backgroundLoadingChannel}
                 hasMore={channelHasMore}
                 isSubscribed={isChannelSubscribed}
                 notificationsEnabled={Boolean(
                   channelNotifications[activeChannelFilter.channelId]
                 )}
                 watchLater={watchLater}
+                onTabChange={setChannelTab}
+                onSortChange={setChannelSort}
                 onBack={handleBackFromChannel}
-                onRefresh={() => setChannelRefreshTick((n) => n + 1)}
+                onRefresh={handleRefreshChannel}
                 onLoadMore={() => void handleLoadMoreChannelVideos()}
                 onToggleSubscribe={() =>
                   void handleToggleSubscribeChannel({
@@ -2566,8 +3070,15 @@ export default function App() {
                 lang={lang}
                 userKey={clientUserKey}
                 playlists={playlists}
+                watchHistory={watchHistory}
+                watchLater={watchLater}
+                interactions={interactions}
+                knownVideos={[...videos, ...shorts]}
                 onRefreshLocalState={refreshLocalState}
                 onWatchVideo={handleWatchVideo}
+                onRemoveHistoryItem={(id) => void handleRemoveHistoryItem(id)}
+                onClearHistory={() => void handleClearHistory()}
+                onRemoveWatchLater={(id) => void handleRemoveWatchLaterById(id)}
                 onNotify={notify}
               />
             ) : (
@@ -2576,14 +3087,6 @@ export default function App() {
                 darkMode={darkMode}
                 autoPlay={autoPlay}
                 backgroundPlay={backgroundPlay}
-                watchHistory={watchHistory}
-                watchLater={watchLater}
-                interactions={interactions}
-                knownVideos={[...videos, ...shorts]}
-                onWatchVideo={handleWatchVideo}
-                onRemoveHistoryItem={(id) => void handleRemoveHistoryItem(id)}
-                onClearHistory={() => void handleClearHistory()}
-                onRemoveWatchLater={(id) => void handleRemoveWatchLaterById(id)}
                 onToggleAutoPlay={handleToggleAutoPlay}
                 onToggleBackgroundPlay={handleToggleBackgroundPlay}
                 onToggleDarkMode={() => setDarkMode((d) => !d)}

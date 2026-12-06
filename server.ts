@@ -45,6 +45,7 @@ import {
   isUnderOneMinute,
   prioritizeHomeLongFormFeed,
   prioritizeLatestAndTrending,
+  resolveYouTubeChannelId,
   searchLivePublicYouTube,
   stripZeroWidth,
 } from './src/server/youtubeFeeds.ts';
@@ -1012,31 +1013,64 @@ export function createApiApp(): express.Express {
       }
     }
 
-    // 2. Direct YouTube Channel URL or Channel ID
-    const directChannelId = extractYouTubeChannelId(rawQuery);
-    if (directChannelId) {
-      const apiUploads = await fetchChannelUploadsViaDataApi(directChannelId);
+    // 2. Direct YouTube Channel URL, Channel ID (`UC...`), or `@handle`
+    const directChannelHandleMatch = rawQuery
+      .trim()
+      .match(/^(?:https?:\/\/(?:www\.|m\.)?youtube\.com\/)?(@[a-zA-Z0-9._-]{2,80})\/?(?:videos|shorts|streams|live|playlists)?$/i);
+    const directChannelInput =
+      extractYouTubeChannelId(rawQuery) ?? (directChannelHandleMatch ? directChannelHandleMatch[1] : null);
+    if (directChannelInput) {
+      const resolvedChannelId = await resolveYouTubeChannelId(directChannelInput);
+      const searchPageToken =
+        typeof req.query.pageToken === 'string' &&
+        /^[a-zA-Z0-9_:%+=./|-]{1,1024}$/.test(req.query.pageToken.trim())
+          ? req.query.pageToken.trim()
+          : undefined;
+      const isItToken = Boolean(searchPageToken && searchPageToken.startsWith('it_'));
+      const apiUploads = !isItToken
+        ? await fetchChannelUploadsViaDataApi(resolvedChannelId, {
+            pageToken: searchPageToken,
+            maxPages: 1,
+          })
+        : null;
+      const liveFull =
+        apiUploads && apiUploads.items.length > 0
+          ? null
+          : await fetchChannelFullLive(resolvedChannelId, {
+              pageToken: searchPageToken,
+              tab: 'all',
+              sort: 'latest',
+              forceRefresh,
+            });
       const rawChannelVideos =
         apiUploads && apiUploads.items.length > 0
           ? apiUploads.items
-          : await fetchChannelFeed(directChannelId, undefined, { forceRefresh });
+          : (liveFull?.items ?? []);
       const channelVideos = await enrichVideosWithRealChannelStats(rawChannelVideos);
       const directSource =
         apiUploads && apiUploads.items.length > 0 ? 'youtube_data_api' : 'youtube_auto_feed';
+      const nextTok =
+        apiUploads && apiUploads.items.length > 0
+          ? apiUploads.nextPageToken
+          : (liveFull?.nextPageToken ?? null);
+      const more =
+        apiUploads && apiUploads.items.length > 0
+          ? apiUploads.hasMore
+          : Boolean(liveFull?.hasMore && liveFull?.nextPageToken);
       const log = quotaManager.recordUsage({
         bucketName: 'general_units',
-        endpoint: `channel.feed (${directChannelId.slice(0, 12)})`,
-        unitsUsed: 1,
+        endpoint: `channel.full (${resolvedChannelId.slice(0, 12)})`,
+        unitsUsed: directSource === 'youtube_data_api' ? 2 : 1,
         cacheHit: false,
         source: directSource,
       });
       return res.json({
         items: channelVideos,
         shorts: channelVideos.filter((v) => v.isShort),
-        nextPageToken: null,
-        hasMore: false,
+        nextPageToken: nextTok,
+        hasMore: more,
         cacheHit: false,
-        cacheKey: `yt:channel:${directChannelId}:uploads`,
+        cacheKey: `yt:channel:${resolvedChannelId}:uploads:${searchPageToken || 'p1'}`,
         circuitBreakerFallback: false,
         source: directSource,
         quotaLog: log,
@@ -1572,72 +1606,41 @@ export function createApiApp(): express.Express {
     if (forceRefresh) {
       setNoCacheHeaders(res);
     } else {
-      setEdgeCacheHeaders(res, 60, 300);
+      setEdgeCacheHeaders(res, 120, 600);
     }
 
-    const channelId = req.params.channelId;
-    if (!/^[a-zA-Z0-9_-]{4,128}$/.test(channelId)) {
-      return res.status(400).json({ error: 'Invalid channel ID format.' });
+    const rawChannelParam = req.params.channelId.trim();
+    if (!/^(?:@[a-zA-Z0-9._-]{2,80}|[a-zA-Z0-9_-]{4,128})$/.test(rawChannelParam)) {
+      return res.status(400).json({ error: 'Invalid channel ID or @handle format.' });
     }
 
-    const pageToken =
-      typeof req.query.pageToken === 'string' && req.query.pageToken.trim()
-        ? req.query.pageToken.trim().slice(0, 512)
-        : undefined;
+    const rawTab = typeof req.query.tab === 'string' ? req.query.tab.trim().toLowerCase() : 'all';
+    const tab: 'all' | 'long_videos' | 'shorts' | 'vlogs' =
+      rawTab === 'long_videos' || rawTab === 'shorts' || rawTab === 'vlogs' ? rawTab : 'all';
+
+    const rawSort =
+      typeof req.query.sort === 'string' ? req.query.sort.trim().toLowerCase() : 'latest';
+    const sort: 'latest' | 'popular' | 'oldest' =
+      rawSort === 'popular' || rawSort === 'oldest' ? rawSort : 'latest';
+
+    let pageToken: string | undefined;
+    if (typeof req.query.pageToken === 'string' && req.query.pageToken.trim()) {
+      const candidateToken = req.query.pageToken.trim();
+      if (!/^[a-zA-Z0-9_:%+=./|-]{1,1024}$/.test(candidateToken)) {
+        return res.status(400).json({ error: 'Invalid pageToken format.' });
+      }
+      pageToken = candidateToken;
+    }
+
     const channelTitleHint =
       typeof req.query.channelTitle === 'string'
         ? req.query.channelTitle.normalize('NFC').trim().slice(0, 140)
         : undefined;
 
-    const cacheKey = `yt:channel:full:v3:${channelId}:${pageToken || 'p1'}`;
-    if (!forceRefresh && !pageToken) {
-      const cached = ytCache.get<{
-        channel: {
-          channelId: string;
-          channelTitle: string;
-          avatarUrl: string;
-          bannerUrl?: string;
-          subscriberCount: string;
-          totalVideoCount: number;
-          description?: string;
-          uploadsPlaylistId: string;
-        };
-        items: YouTubeVideo[];
-        playlists: Array<{
-          id: string;
-          title: string;
-          thumbnailUrl: string;
-          videoCount: number;
-          publishedAt?: string;
-        }>;
-        nextPageToken: string | null;
-        hasMore: boolean;
-      }>(cacheKey);
-      if (cached) {
-        const log = quotaManager.recordUsage({
-          bucketName: 'general_units',
-          endpoint: 'channel.full (uploads)',
-          unitsUsed: 0,
-          cacheHit: true,
-          source: 'cache',
-        });
-        return res.json({
-          ...cached.value,
-          totalFetched: cached.value.items.length,
-          cacheHit: true,
-          cacheKey,
-          quotaLog: log,
-        });
-      }
-    }
+    // Resolve any @handle or placeholder channelId to its canonical UC... ID globally
+    const channelId = await resolveYouTubeChannelId(rawChannelParam, channelTitleHint);
 
-    // 1. Primary: YouTube Data API v3 paginated uploads playlist (up to 8 pages = 400 videos on initial load)
-    const isInnertubeToken = Boolean(pageToken && pageToken.startsWith('it_'));
-    const apiUploads = !isInnertubeToken
-      ? await fetchChannelUploadsViaDataApi(channelId, { pageToken, maxPages: 8 })
-      : null;
-
-    let payload: {
+    type ChannelUploadsPayload = {
       channel: {
         channelId: string;
         channelTitle: string;
@@ -1659,40 +1662,90 @@ export function createApiApp(): express.Express {
       nextPageToken: string | null;
       hasMore: boolean;
     };
+
+    const cacheKey = `yt:channel:v5:${channelId}:${tab}:${sort}:${pageToken || 'p1'}`;
+    if (!forceRefresh) {
+      const cached = ytCache.get<ChannelUploadsPayload>(cacheKey);
+      if (cached) {
+        const log = quotaManager.recordUsage({
+          bucketName: 'general_units',
+          endpoint: `channel.uploads (${tab}/${sort})`,
+          unitsUsed: 0,
+          cacheHit: true,
+          source: 'cache',
+        });
+        return res.json({
+          ...cached.value,
+          totalFetched: cached.value.items.length,
+          cacheHit: true,
+          cacheKey,
+          quotaLog: log,
+        });
+      }
+    }
+
+    const isShortDuration = (v: YouTubeVideo): boolean => {
+      if (v.isShort) return true;
+      const d = (v.duration || '').trim().toUpperCase();
+      if (!d || d === 'LIVE') return false;
+      const parts = d.split(':').map((p) => Number.parseInt(p, 10));
+      if (parts.some((n) => !Number.isFinite(n) || n < 0)) return false;
+      const sec =
+        parts.length === 2
+          ? parts[0] * 60 + parts[1]
+          : parts.length === 3
+            ? parts[0] * 3600 + parts[1] * 60 + parts[2]
+            : 0;
+      return sec > 0 && sec < 60;
+    };
+
+    // 1. Primary for newest-first All/Long Videos: YouTube Data API v3 paginated uploads playlist (50 videos/page = 1 unit)
+    const isInnertubeToken = Boolean(pageToken && pageToken.startsWith('it_'));
+    const canUseDataApi =
+      !isInnertubeToken && sort === 'latest' && (tab === 'all' || tab === 'long_videos');
+    const apiUploads = canUseDataApi
+      ? await fetchChannelUploadsViaDataApi(channelId, { pageToken, maxPages: 1 })
+      : null;
+
+    let payload: ChannelUploadsPayload;
     let source: 'youtube_data_api' | 'youtube_auto_feed' = 'youtube_auto_feed';
 
-    if (apiUploads && (apiUploads.items.length > 0 || apiUploads.channel)) {
+    if (apiUploads && (apiUploads.items.length > 0 || apiUploads.channel || apiUploads.hasMore)) {
       source = 'youtube_data_api';
-      const enriched = await enrichVideosWithRealChannelStats(apiUploads.items);
+      const enrichedAll = await enrichVideosWithRealChannelStats(apiUploads.items);
+      const filteredItems =
+        tab === 'long_videos' ? enrichedAll.filter((v) => !isShortDuration(v)) : enrichedAll;
       const fallbackChannel = {
         channelId,
-        channelTitle: enriched[0]?.channelTitle || channelTitleHint || 'Channel',
-        avatarUrl: enriched[0]?.channelAvatarUrl || '',
+        channelTitle: enrichedAll[0]?.channelTitle || channelTitleHint || 'Channel',
+        avatarUrl: enrichedAll[0]?.channelAvatarUrl || '',
         bannerUrl: '',
-        subscriberCount: enriched[0]?.subscriberCount || '',
-        totalVideoCount: enriched.length,
+        subscriberCount: enrichedAll[0]?.subscriberCount || '',
+        totalVideoCount: enrichedAll.length,
         description: '',
         uploadsPlaylistId: channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : channelId,
       };
       const chMeta = apiUploads.channel
         ? {
             ...apiUploads.channel,
-            totalVideoCount: Math.max(apiUploads.channel.totalVideoCount, enriched.length),
+            totalVideoCount: Math.max(apiUploads.channel.totalVideoCount, enrichedAll.length),
           }
         : fallbackChannel;
 
       payload = {
         channel: chMeta,
-        items: enriched,
+        items: filteredItems,
         playlists: apiUploads.playlists,
         nextPageToken: apiUploads.nextPageToken,
         hasMore: apiUploads.hasMore,
       };
     } else {
-      // 2. Live multi-source channel fetcher (Innertube Videos + Shorts + Playlists + Header + RSS merge)
+      // 2. Live paginated InnerTube channel fetcher (supports native Latest/Popular/Oldest sort chips + Videos/Shorts/Vlogs/All tabs)
       const liveFull = await fetchChannelFullLive(channelId, {
         channelTitle: channelTitleHint,
         pageToken,
+        tab,
+        sort,
         forceRefresh,
       });
       const enriched = await enrichVideosWithRealChannelStats(liveFull.items);
@@ -1710,14 +1763,14 @@ export function createApiApp(): express.Express {
       };
     }
 
-    if (payload.items.length > 0 && !pageToken) {
-      ytCache.set(cacheKey, payload, 20 * 60, 1);
+    if (payload.items.length > 0 || payload.hasMore) {
+      ytCache.set(cacheKey, payload, 10 * 60, 1);
     }
 
     const log = quotaManager.recordUsage({
       bucketName: 'general_units',
-      endpoint: 'channel.full (uploads)',
-      unitsUsed: source === 'youtube_data_api' ? 4 : 1,
+      endpoint: `channel.uploads (${tab}/${sort})`,
+      unitsUsed: source === 'youtube_data_api' ? (pageToken ? 1 : 3) : 1,
       cacheHit: false,
       source,
     });

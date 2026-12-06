@@ -990,7 +990,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({
     setHasMoreRelated(true);
     setLoadingMoreRelated(false);
 
-    fetchChannelUploads(video.channelId)
+    fetchChannelUploads(video.channelId, { channelTitle: video.channelTitle })
       .then((res) => {
         if (!active) return;
         setChannelVideos(res.items.filter((v) => v.id !== video.id));
