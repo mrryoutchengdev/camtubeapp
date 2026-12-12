@@ -19,7 +19,7 @@ export interface AboutAppConfig {
   copyright: string;
 }
 
-const FALLBACK_APP_VERSION = '1.1.4';
+const FALLBACK_APP_VERSION = '1.1.5';
 
 export function normalizeAppVersion(raw: unknown, fallback = FALLBACK_APP_VERSION): string {
   if (typeof raw !== 'string') return fallback;

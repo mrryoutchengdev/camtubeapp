@@ -2,7 +2,7 @@
   "id": "/",
   "name": "CamTubeApp",
   "short_name": "CamTubeApp",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "CamTube — Video & Music Streaming App with Khmer & English support, Shorts, background audio playback, and playlists.",
   "theme_color": "#FF0000",
   "background_color": "#0F0F0F",
