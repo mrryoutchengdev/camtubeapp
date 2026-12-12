@@ -1,0 +1,6 @@
+{
+  "name": "Remix KhmTube — YouTube Web App",
+  "description": "Cross-platform YouTube Web App (PWA) with Khmer and English support, YouTube Data API v3 proxy, 2026 quota bucket tracking, caching, native Like/Subscribe, and playlist CRUD.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

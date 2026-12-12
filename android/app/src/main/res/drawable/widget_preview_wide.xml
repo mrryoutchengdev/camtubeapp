@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="280dp"
+    android:height="128dp"
+    android:viewportWidth="280"
+    android:viewportHeight="128">
+    <!-- Frosted glass wide card -->
+    <path
+        android:fillColor="#A6F3F4F6"
+        android:pathData="M24,4 H256 A20,20 0 0 1 276,24 V104 A20,20 0 0 1 256,124 H24 A20,20 0 0 1 4,104 V24 A20,20 0 0 1 24,4 Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#CCFFFFFF" />
+    <!-- Left album artwork -->
+    <path
+        android:fillColor="#FF27272A"
+        android:pathData="M30,22 H94 A14,14 0 0 1 108,36 V92 A14,14 0 0 1 94,106 H30 A14,14 0 0 1 16,92 V36 A14,14 0 0 1 30,22 Z" />
+    <!-- Right title & artist -->
+    <path
+        android:fillColor="#FF18181B"
+        android:pathData="M124,30 H248 A4,4 0 0 1 248,38 H124 A4,4 0 0 1 124,30 Z" />
+    <path
+        android:fillColor="#9918181B"
+        android:pathData="M124,46 H204 A3,3 0 0 1 204,52 H124 A3,3 0 0 1 124,46 Z" />
+    <!-- Right playback controls -->
+    <path
+        android:fillColor="#80FFFFFF"
+        android:pathData="M142,68 A16,16 0 1 1 141.9,68 Z" />
+    <path
+        android:fillColor="#FF18181B"
+        android:pathData="M146,78 L137,84 L146,90 Z" />
+    <path
+        android:fillColor="#FFFF0000"
+        android:pathData="M186,64 A20,20 0 1 1 185.9,64 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M181,76 L194,84 L181,92 Z" />
+    <path
+        android:fillColor="#80FFFFFF"
+        android:pathData="M230,68 A16,16 0 1 1 229.9,68 Z" />
+    <path
+        android:fillColor="#FF18181B"
+        android:pathData="M226,78 L235,84 L226,90 Z" />
+</vector>

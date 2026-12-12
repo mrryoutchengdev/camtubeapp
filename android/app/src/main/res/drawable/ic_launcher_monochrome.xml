@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clean monochrome play-button silhouette centered within the 66dp adaptive safe zone -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M37,35 H71 C75.42,35 79,38.58 79,43 V65 C79,69.42 75.42,73 71,73 H37 C32.58,73 29,69.42 29,65 V43 C29,38.58 32.58,35 37,35 Z M47.5,45.5 V62.5 L63.5,54 Z" />
+</vector>

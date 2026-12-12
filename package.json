@@ -1,0 +1,111 @@
+{
+  "name": "camtube-app",
+  "private": true,
+  "version": "1.1.4",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "start": "node server.ts",
+    "build": "vite build",
+    "preview": "vite preview",
+    "clean": "rm -rf dist server.js release",
+    "lint": "tsc --noEmit",
+    "version:bump": "node scripts/bump-version.mjs",
+    "version:sync": "node scripts/bump-version.mjs --sync",
+    "cap:sync": "npm run build && npx cap sync android",
+    "cap:sync:ios": "npm run build && (test -d ios || npx cap add ios) && npx cap sync ios",
+    "cap:sync:all": "npm run build && (test -d android || npx cap add android) && npx cap sync android && (test -d ios || npx cap add ios) && npx cap sync ios",
+    "android:apk": "npm run build && (test -d android || npx cap add android) && npx cap sync android && cd android && ./gradlew assembleRelease",
+    "android:release": "npm run build && (test -d android || npx cap add android) && npx cap sync android && cd android && ./gradlew assembleRelease bundleRelease",
+    "electron:start": "electron .",
+    "desktop:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "desktop:mac": "npm run build && electron-builder --mac dmg --x64 --publish never",
+    "desktop:mac:universal": "npm run build && electron-builder --mac dmg --universal --publish never"
+  },
+  "build": {
+    "appId": "com.camtube.webapp",
+    "productName": "CamTube",
+    "npmRebuild": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "!node_modules/**/*"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "verifyUpdateCodeSignature": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "CamTubeApp-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "icon": "build/icon.icns",
+      "category": "public.app-category.video",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "CamTube-${version}-${arch}.${ext}",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "notarize": false
+    },
+    "dmg": {
+      "sign": false,
+      "writeUpdateInfo": false
+    }
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/ios": "^8.6.3",
+    "@capacitor/status-bar": "^8.0.1",
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^17.2.3",
+    "eslint": "^10.16.0",
+    "express": "^4.21.2",
+    "firebase": "^13.4.0",
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0",
+    "vite-plugin-pwa": "^2.0.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2"
+  }
+}

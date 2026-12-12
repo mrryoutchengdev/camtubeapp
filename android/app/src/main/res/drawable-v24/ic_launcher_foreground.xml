@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp white centered play triangle inside the 66dp adaptive icon safe zone -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M44.9,41.4 C43.9,40.9 43.2,41.3 43.2,42.4 L43.2,65.6 C43.2,66.7 43.9,67.1 44.9,66.6 L67.1,54.8 C68.0,54.3 68.0,53.7 67.1,53.2 Z" />
+</vector>

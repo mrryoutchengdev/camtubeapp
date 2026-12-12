@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="camtubeBg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1A1A" />
+      <stop offset="100%" stop-color="#0B0B0B" />
+    </linearGradient>
+    <linearGradient id="camtubeRed" x1="68" y1="126" x2="444" y2="386" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF1E1E" />
+      <stop offset="100%" stop-color="#CC0000" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#camtubeBg)" />
+  <rect x="68" y="126" width="376" height="260" rx="68" fill="url(#camtubeRed)" />
+  <path d="M214 190L338 256L214 322V190Z" fill="#FFFFFF" />
+</svg>

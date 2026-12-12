@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 356" width="512" height="356">
+  <defs>
+    <clipPath id="badgeClip">
+      <rect x="0" y="0" width="512" height="356" rx="92" ry="92"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#badgeClip)">
+    <rect x="0" y="0" width="512" height="84" fill="#0007E3"/>
+    <rect x="0" y="84" width="512" height="188" fill="#FA0202"/>
+    <rect x="0" y="272" width="512" height="84" fill="#0007E3"/>
+    <path d="M214,114 C207,110 202,113 202,121 L202,235 C202,243 207,246 214,242 L328,185 C335,181 335,175 328,171 Z" fill="#FFFFFF"/>
+  </g>
+</svg>

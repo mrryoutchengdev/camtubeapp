@@ -1,0 +1,335 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile synchronized from Google Authentication.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 255
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["km", "en"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "language", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin role assignment document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 255
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "User-managed video playlist with cover artwork and category.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "category": {
+          "type": "string",
+          "enum": ["all", "tech", "music", "education", "cambodia", "news", "kids"]
+        },
+        "coverImageUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "videoCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "description", "category", "coverImageUrl", "isPublic", "videoCount", "createdAt", "updatedAt"]
+    },
+    "PlaylistItem": {
+      "title": "PlaylistItem",
+      "description": "A saved YouTube video inside a user playlist.",
+      "type": "object",
+      "properties": {
+        "playlistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "channelTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "duration": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["playlistId", "ownerId", "videoId", "title", "channelId", "channelTitle", "thumbnailUrl", "duration", "notes", "createdAt", "updatedAt"]
+    },
+    "VideoInteraction": {
+      "title": "VideoInteraction",
+      "description": "User Like/Dislike rating state for a YouTube video.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "rating": {
+          "type": "string",
+          "enum": ["like", "dislike", "none"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "videoId", "videoTitle", "channelId", "rating", "createdAt", "updatedAt"]
+    },
+    "ChannelSubscription": {
+      "title": "ChannelSubscription",
+      "description": "User subscription to a YouTube channel.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "channelAvatarUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "subscriberCount": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "uploadsPlaylistId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "channelId", "channelTitle", "channelAvatarUrl", "subscriberCount", "uploadsPlaylistId", "createdAt", "updatedAt"]
+    },
+    "QuotaUsageLog": {
+      "title": "QuotaUsageLog",
+      "description": "Daily YouTube Data API v3 quota usage audit entry indexed by Pacific Time date.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "quotaDatePt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "bucketName": {
+          "type": "string",
+          "enum": ["search_list", "videos_insert", "batch_stats", "general_units"]
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "unitsUsed": {
+          "type": "integer"
+        },
+        "cacheHit": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "quotaDatePt", "bucketName", "endpoint", "unitsUsed", "cacheHit", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles (PII restricted to owner and admin)."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin role registry."
+    },
+    "/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "User video playlists supporting full CRUD."
+    },
+    "/playlists/{playlistId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/PlaylistItem" },
+      "description": "Videos saved within a parent playlist."
+    },
+    "/videoInteractions/{interactionId}": {
+      "schema": { "$ref": "#/entities/VideoInteraction" },
+      "description": "User Like/Dislike states for videos."
+    },
+    "/subscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/ChannelSubscription" },
+      "description": "User channel subscriptions."
+    },
+    "/quotaLogs/{logId}": {
+      "schema": { "$ref": "#/entities/QuotaUsageLog" },
+      "description": "Persistent API quota usage logs by Pacific Time date and 2026 quota bucket."
+    }
+  }
+}

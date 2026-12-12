@@ -1,0 +1,307 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'mrryoutchengdev@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidUrlOrEmpty(url) {
+      return url is string &&
+        url.size() <= 1000 &&
+        (
+          url == '' ||
+          url.matches('^https://.*') ||
+          url.matches('^/uploads/[a-zA-Z0-9_\\-]+\\.(png|jpg|jpeg|webp)$')
+        );
+    }
+
+    // Validation Blueprints (Pillar 2: Anti-Update-Gap)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'avatarUrl', 'role', 'language', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'avatarUrl', 'role', 'language', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 255 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        isValidUrlOrEmpty(data.avatarUrl) &&
+        data.role in ['user', 'admin'] &&
+        data.language in ['km', 'en'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 255 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPlaylist(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'description', 'category', 'coverImageUrl', 'isPublic', 'videoCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'description', 'category', 'coverImageUrl', 'isPublic', 'videoCount', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.description is string && data.description.size() <= 500 &&
+        data.category in ['all', 'tech', 'music', 'education', 'cambodia', 'news', 'kids'] &&
+        isValidUrlOrEmpty(data.coverImageUrl) &&
+        data.isPublic is bool &&
+        data.videoCount is int && data.videoCount >= 0 && data.videoCount <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlaylistItem(data) {
+      return data.keys().hasAll(['playlistId', 'ownerId', 'videoId', 'title', 'channelId', 'channelTitle', 'thumbnailUrl', 'duration', 'notes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['playlistId', 'ownerId', 'videoId', 'title', 'channelId', 'channelTitle', 'thumbnailUrl', 'duration', 'notes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.playlistId) &&
+        isValidId(data.ownerId) &&
+        data.videoId is string && data.videoId.size() >= 6 && data.videoId.size() <= 32 && data.videoId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.channelId is string && data.channelId.size() >= 1 && data.channelId.size() <= 128 &&
+        data.channelTitle is string && data.channelTitle.size() >= 1 && data.channelTitle.size() <= 150 &&
+        isValidUrlOrEmpty(data.thumbnailUrl) &&
+        data.duration is string && data.duration.size() <= 24 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVideoInteraction(data) {
+      return data.keys().hasAll(['ownerId', 'videoId', 'videoTitle', 'channelId', 'rating', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'videoId', 'videoTitle', 'channelId', 'rating', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.videoId is string && data.videoId.size() >= 6 && data.videoId.size() <= 32 && data.videoId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.videoTitle is string && data.videoTitle.size() >= 1 && data.videoTitle.size() <= 200 &&
+        data.channelId is string && data.channelId.size() >= 1 && data.channelId.size() <= 128 &&
+        data.rating in ['like', 'dislike', 'none'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll(['ownerId', 'channelId', 'channelTitle', 'channelAvatarUrl', 'subscriberCount', 'uploadsPlaylistId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'channelId', 'channelTitle', 'channelAvatarUrl', 'subscriberCount', 'uploadsPlaylistId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.channelId is string && data.channelId.size() >= 1 && data.channelId.size() <= 128 && data.channelId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.channelTitle is string && data.channelTitle.size() >= 1 && data.channelTitle.size() <= 150 &&
+        isValidUrlOrEmpty(data.channelAvatarUrl) &&
+        data.subscriberCount is string && data.subscriberCount.size() <= 64 &&
+        data.uploadsPlaylistId is string && data.uploadsPlaylistId.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuotaLog(data) {
+      return data.keys().hasAll(['ownerId', 'quotaDatePt', 'bucketName', 'endpoint', 'unitsUsed', 'cacheHit', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'quotaDatePt', 'bucketName', 'endpoint', 'unitsUsed', 'cacheHit', 'createdAt']) &&
+        isValidId(data.ownerId) &&
+        data.quotaDatePt is string && data.quotaDatePt.size() == 10 && data.quotaDatePt.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.bucketName in ['search_list', 'videos_insert', 'batch_stats', 'general_units'] &&
+        data.endpoint is string && data.endpoint.size() >= 1 && data.endpoint.size() <= 120 &&
+        data.unitsUsed is int && data.unitsUsed >= 0 && data.unitsUsed <= 1000 &&
+        data.cacheHit is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // 1. Users Collection (PII isolated to owner or admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().role == 'user' || (incoming().role == 'admin' && isAdmin()));
+      allow update: if isValidId(userId) &&
+        isVerified() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'language', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'language', 'role', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // 2. Admins Registry
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isAdmin() &&
+        isValidAdminRecord(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // 3. Playlists Collection (Full CRUD)
+    match /playlists/{playlistId} {
+      allow get: if isValidId(playlistId) && isSignedIn() && (
+        existing().isPublic == true ||
+        existing().ownerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid ||
+        resource.data.isPublic == true ||
+        isAdmin()
+      );
+      allow create: if isValidId(playlistId) &&
+        isVerified() &&
+        isValidPlaylist(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().videoCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(playlistId) &&
+        isVerified() &&
+        isValidPlaylist(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'coverImageUrl', 'isPublic', 'videoCount', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'coverImageUrl', 'isPublic', 'videoCount', 'updatedAt']))
+        );
+      allow delete: if isValidId(playlistId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+
+      // 4. Playlist Items Subcollection (Master Gate checks parent playlist)
+      match /items/{itemId} {
+        allow get: if isValidId(playlistId) && isValidId(itemId) && isSignedIn() && (
+          get(/databases/$(database)/documents/playlists/$(playlistId)).data.isPublic == true ||
+          get(/databases/$(database)/documents/playlists/$(playlistId)).data.ownerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow list: if isSignedIn() && (
+          resource.data.ownerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create: if isValidId(playlistId) &&
+          isValidId(itemId) &&
+          isVerified() &&
+          isValidPlaylistItem(incoming()) &&
+          incoming().playlistId == playlistId &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/playlists/$(playlistId)) &&
+          get(/databases/$(database)/documents/playlists/$(playlistId)).data.ownerId == request.auth.uid;
+        allow update: if isValidId(playlistId) &&
+          isValidId(itemId) &&
+          isVerified() &&
+          isValidPlaylistItem(incoming()) &&
+          incoming().playlistId == existing().playlistId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().videoId == existing().videoId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (existing().ownerId == request.auth.uid && get(/databases/$(database)/documents/playlists/$(playlistId)).data.ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'title', 'updatedAt'])) ||
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'title', 'updatedAt']))
+          );
+        allow delete: if isValidId(playlistId) && isValidId(itemId) && isVerified() && (
+          existing().ownerId == request.auth.uid ||
+          isAdmin()
+        );
+      }
+    }
+
+    // 5. Video Interactions (Native Like / Dislike)
+    match /videoInteractions/{interactionId} {
+      allow get: if isValidId(interactionId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(interactionId) &&
+        isVerified() &&
+        isValidVideoInteraction(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(interactionId) &&
+        isVerified() &&
+        isValidVideoInteraction(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().videoId == existing().videoId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'videoTitle', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'videoTitle', 'updatedAt']))
+        );
+      allow delete: if isValidId(interactionId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 6. Channel Subscriptions (Native Subscribe / Unsubscribe)
+    match /subscriptions/{subscriptionId} {
+      allow get: if isValidId(subscriptionId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(subscriptionId) &&
+        isVerified() &&
+        isValidSubscription(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(subscriptionId) &&
+        isVerified() &&
+        isValidSubscription(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().channelId == existing().channelId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['channelTitle', 'channelAvatarUrl', 'subscriberCount', 'uploadsPlaylistId', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['channelTitle', 'channelAvatarUrl', 'subscriberCount', 'uploadsPlaylistId', 'updatedAt']))
+        );
+      allow delete: if isValidId(subscriptionId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 7. Quota Usage Logs (Append-only audit trail)
+    match /quotaLogs/{logId} {
+      allow get: if isValidId(logId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(logId) &&
+        isVerified() &&
+        isValidQuotaLog(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+  }
+}

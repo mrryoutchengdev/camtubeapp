@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="280dp"
+    android:height="64dp"
+    android:viewportWidth="280"
+    android:viewportHeight="64">
+    <!-- Frosted glass slim bar -->
+    <path
+        android:fillColor="#A6F3F4F6"
+        android:pathData="M22,4 H258 A18,18 0 0 1 276,22 V42 A18,18 0 0 1 258,60 H22 A18,18 0 0 1 4,42 V22 A18,18 0 0 1 22,4 Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#CCFFFFFF" />
+    <!-- Mini album art -->
+    <path
+        android:fillColor="#FF27272A"
+        android:pathData="M22,14 H46 A8,8 0 0 1 54,22 V42 A8,8 0 0 1 46,50 H22 A8,8 0 0 1 14,42 V22 A8,8 0 0 1 22,14 Z" />
+    <!-- Title & artist bars -->
+    <path
+        android:fillColor="#FF18181B"
+        android:pathData="M66,22 H154 A3,3 0 0 1 154,28 H66 A3,3 0 0 1 66,22 Z" />
+    <path
+        android:fillColor="#9918181B"
+        android:pathData="M66,35 H124 A2.5,2.5 0 0 1 124,40 H66 A2.5,2.5 0 0 1 66,35 Z" />
+    <!-- Compact prev / play / next controls -->
+    <path
+        android:fillColor="#80FFFFFF"
+        android:pathData="M186,19 A13,13 0 1 1 185.9,19 Z" />
+    <path
+        android:fillColor="#FF18181B"
+        android:pathData="M189,27 L182,32 L189,37 Z" />
+    <path
+        android:fillColor="#FFFF0000"
+        android:pathData="M220,16 A16,16 0 1 1 219.9,16 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M216,26 L227,32 L216,38 Z" />
+    <path
+        android:fillColor="#80FFFFFF"
+        android:pathData="M254,19 A13,13 0 1 1 253.9,19 Z" />
+    <path
+        android:fillColor="#FF18181B"
+        android:pathData="M251,27 L258,32 L251,37 Z" />
+</vector>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_frosted_bg">#73FFFFFF</color>
+    <color name="widget_frosted_stroke">#80FFFFFF</color>
+    <color name="widget_ctrl_bg">#59FFFFFF</color>
+    <color name="widget_caption_bg">#99FFFFFF</color>
+    <color name="widget_text_primary">#FF18181B</color>
+    <color name="widget_text_secondary">#CC262626</color>
+</resources>

@@ -1,0 +1,12 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">CamTube</string>
+    <string name="title_activity_main">CamTube</string>
+    <string name="package_name">com.camtube.webapp</string>
+    <string name="custom_url_scheme">com.camtube.webapp</string>
+    <string name="widget_playback_name">Cam Tube Music</string>
+    <string name="widget_playback_idle">Tap to play in CamTube</string>
+    <string name="widget_action_prev">Previous</string>
+    <string name="widget_action_play_pause">Play or Pause</string>
+    <string name="widget_action_next">Next</string>
+</resources>
