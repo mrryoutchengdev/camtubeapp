@@ -221,6 +221,9 @@ jobs:
             ALIGNED_APK="${APK_DIR}/app-release-aligned.apk"
             "$ZIPALIGN" -v -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
             "$APKSIGNER" sign \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
               --ks "$ANDROID_KEYSTORE_PATH" \
               --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
               --ks-key-alias "$ANDROID_KEY_ALIAS" \
