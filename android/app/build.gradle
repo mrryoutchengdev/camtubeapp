@@ -3,7 +3,7 @@ import groovy.json.JsonSlurper
 apply plugin: 'com.android.application'
 
 def pkgFile = file('../../package.json')
-def fallbackPkgVersion = '1.1.5'
+def fallbackPkgVersion = '1.1.6'
 def resolvedAppVersion = fallbackPkgVersion
 if (pkgFile.exists()) {
     def pkgJson = new JsonSlurper().parseText(pkgFile.text)
